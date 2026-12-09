@@ -17,6 +17,9 @@ final class SessionTab: ObservableObject, Identifiable {
     /// 종료된 경우 사유
     @Published var ended: SessionState?
     @Published var remote = false
+    /// 마지막으로 실행 중일 때 Remote Control 이 켜져 있었는지 (종료 후에도 유지)
+    var wantRemote = false
+    var launchedAt = Date()
     @Published var startError: String?
     let terminal: LocalProcessTerminalView
 
@@ -135,6 +138,7 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
         recentDirs = ws.recentDirs
         for s in ws.tabs where s.open {
             let tab = SessionTab(id: s.id, sessionId: s.sessionId, cwd: s.cwd)
+            tab.wantRemote = s.remote ?? false
             tabs.append(tab)
             start(tab)
         }
@@ -201,7 +205,8 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
             return
         }
         let resume = Transcript.exists(sessionId: tab.sessionId)
-        let args = resume ? ["--resume", tab.sessionId] : ["--session-id", tab.sessionId]
+        var args = resume ? ["--resume", tab.sessionId] : ["--session-id", tab.sessionId]
+        if tab.wantRemote { args.append("--remote-control") }
         var env = claude.environment
         env["CLAUDE_HUB_TAB"] = tab.id
 
@@ -210,6 +215,7 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
         tab.activity = .idle
         tab.waitingMessage = nil
         tab.running = true
+        tab.launchedAt = Date()
         tab.terminal.processDelegate = self
         tab.terminal.startProcess(
             executable: claude.claudePath, args: args,
@@ -218,12 +224,13 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
     }
 
     /// 지난 대화를 새 탭에서 이어서 연다
-    func resume(sessionId: String, cwd: String) {
+    func resume(sessionId: String, cwd: String, remote: Bool = false) {
         if let t = tabs.first(where: { $0.sessionId == sessionId }) {
             selectedId = t.id
             return
         }
         let tab = SessionTab(sessionId: sessionId, cwd: cwd)
+        tab.wantRemote = remote
         tabs.append(tab)
         addRecent(cwd)
         start(tab)
@@ -267,7 +274,7 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
             for s in list {
                 adopting.remove(s.sessionId)
                 external.removeAll { $0.sessionId == s.sessionId }
-                resume(sessionId: s.sessionId, cwd: s.cwd ?? NSHomeDirectory())
+                resume(sessionId: s.sessionId, cwd: s.cwd ?? NSHomeDirectory(), remote: s.isRemote)
             }
         }
         wait()
@@ -354,7 +361,10 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
     private func save() {
         guard ready, !quitting else { return }
         Workspace.save(WorkspaceData(
-            tabs: tabs.map { TabState(id: $0.id, sessionId: $0.sessionId, cwd: $0.cwd, open: $0.ended == nil) },
+            tabs: tabs.map {
+                TabState(id: $0.id, sessionId: $0.sessionId, cwd: $0.cwd, open: $0.ended == nil,
+                         remote: $0.wantRemote ? true : nil)
+            },
             selectedId: selectedId,
             recentDirs: recentDirs))
     }
@@ -432,11 +442,20 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
     private func refreshLive() {
         guard ready else { return }
         let live = LiveSessions.scan()
+        var remoteChanged = false
         for tab in tabs {
             let l = live[tab.sessionId]
             if tab.remote != (l?.isRemote ?? false) { tab.remote = l?.isRemote ?? false }
+            // 실행 중일 때만 기억한다 (종료되면 세션 파일이 사라져 항상 false 로 보이므로)
+            // 시작 직후에는 원격 연결이 아직 안 붙었을 수 있으니 꺼짐으로 바꾸지 않는다
+            let settling = tab.wantRemote && Date().timeIntervalSince(tab.launchedAt) < 60
+            if tab.running, let l, tab.wantRemote != l.isRemote, !settling {
+                tab.wantRemote = l.isRemote
+                remoteChanged = true
+            }
             if let n = l?.userName, tab.liveName != n { tab.liveName = n }
         }
+        if remoteChanged { save() }
         let mine = Set(tabs.map(\.sessionId))
         let ext = live.values
             .filter { !mine.contains($0.sessionId) && !adopting.contains($0.sessionId) && ($0.kind ?? "interactive") == "interactive" }

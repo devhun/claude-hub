@@ -7,6 +7,8 @@ struct TabState: Codable {
     var cwd: String
     /// 다음 실행 때 복원할지. 직접 종료한 세션은 false
     var open: Bool
+    /// Remote Control 이 켜져 있던 세션. 다시 열 때 --remote-control 을 붙인다
+    var remote: Bool?
 }
 
 struct WorkspaceData: Codable {
