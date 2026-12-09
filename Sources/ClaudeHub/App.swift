@@ -1,0 +1,70 @@
+import AppKit
+import SwiftUI
+
+struct ClaudeHubApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @ObservedObject private var model = AppModel.shared
+
+    var body: some Scene {
+        Window("Claude Hub", id: "main") {
+            ContentView()
+                .environmentObject(model)
+                .frame(minWidth: 820, minHeight: 520)
+        }
+        .commands { HubCommands(model: model) }
+
+        Settings {
+            SettingsView().environmentObject(model)
+        }
+    }
+}
+
+private struct HubCommands: Commands {
+    @ObservedObject var model: AppModel
+
+    var body: some Commands {
+        CommandGroup(replacing: .newItem) {
+            Button("새 세션…") { model.chooseFolderAndCreate() }
+                .keyboardShortcut("t")
+            Menu("최근 폴더에서 새 세션") {
+                ForEach(model.recentDirs, id: \.self) { dir in
+                    Button(shortPath(dir)) { model.newSession(in: dir) }
+                }
+            }
+            .disabled(model.recentDirs.isEmpty)
+        }
+        CommandMenu("세션") {
+            Button("세션 닫기") { model.closeSelected() }
+                .keyboardShortcut("w", modifiers: [.command, .shift])
+                .disabled(model.selected == nil)
+            Button("다시 열기") { model.reopenSelected() }
+                .keyboardShortcut("r", modifiers: [.command, .shift])
+                .disabled(model.selected?.running ?? true)
+            Divider()
+            Button("이전 세션") { model.selectOffset(-1) }
+                .keyboardShortcut("[", modifiers: [.command, .shift])
+            Button("다음 세션") { model.selectOffset(1) }
+                .keyboardShortcut("]", modifiers: [.command, .shift])
+            Divider()
+            ForEach(1..<10) { i in
+                Button("세션 \(i)") { model.select(index: i - 1) }
+                    .keyboardShortcut(KeyEquivalent(Character("\(i)")))
+                    .disabled(model.tabs.count < i)
+            }
+        }
+    }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        AppModel.shared.bootstrap()
+    }
+
+    /// 앱을 끄면 열린 세션 목록을 저장하고 세션을 모두 끈다 (다음 실행 때 --resume 으로 다시 엶)
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        AppModel.shared.prepareQuit {
+            NSApp.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+}

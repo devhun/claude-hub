@@ -1,0 +1,32 @@
+import Foundation
+
+/// 앱의 탭 목록. 변경될 때마다 저장해 두고 다음 실행 때 open 인 탭을 다시 연다
+struct TabState: Codable {
+    var id: String
+    var sessionId: String
+    var cwd: String
+    /// 다음 실행 때 복원할지. 직접 종료한 세션은 false
+    var open: Bool
+}
+
+struct WorkspaceData: Codable {
+    var tabs: [TabState] = []
+    var selectedId: String?
+    var recentDirs: [String] = []
+}
+
+enum Workspace {
+    static func load() -> WorkspaceData {
+        guard let data = try? Data(contentsOf: Paths.workspace),
+              let ws = try? JSONDecoder().decode(WorkspaceData.self, from: data)
+        else { return WorkspaceData() }
+        return ws
+    }
+
+    static func save(_ ws: WorkspaceData) {
+        try? FileManager.default.createDirectory(at: Paths.supportDir, withIntermediateDirectories: true)
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? enc.encode(ws) { atomicWrite(data, to: Paths.workspace) }
+    }
+}
