@@ -271,6 +271,10 @@ private struct SessionDetail: View {
 
     var body: some View {
         TerminalHost(terminal: tab.terminal)
+            // 글자가 창·사이드바 가장자리에 붙지 않도록 터미널 둘레에 여백을 둔다
+            .padding(.leading, 12)
+            .padding(.trailing, 4)
+            .padding(.vertical, 8)
             .background(SwiftUI.Color(nsColor: Theme.background))
             .overlay(alignment: .bottom) {
                 if !tab.running {
