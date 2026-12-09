@@ -43,9 +43,7 @@ private struct Sidebar: View {
                         .tag(tab.id)
                         .contextMenu {
                             if !tab.running { Button("다시 열기") { model.reopen(tab) } }
-                            Button("Finder 에서 폴더 열기") {
-                                NSWorkspace.shared.open(URL(fileURLWithPath: tab.cwd))
-                            }
+                            Button("Finder 에서 폴더 열기") { openInFinder(tab.cwd) }
                             Button("세션 ID 복사") { copy(tab.sessionId) }
                             Divider()
                             Button("세션 닫기") { model.close(tab) }
@@ -59,6 +57,7 @@ private struct Sidebar: View {
                             .tag(AppModel.externalTag(s.sessionId))
                             .contextMenu {
                                 Button("앱으로 가져오기") { model.adopt([s]) }
+                                if let cwd = s.cwd { Button("Finder 에서 폴더 열기") { openInFinder(cwd) } }
                                 Button("세션 ID 복사") { copy(s.sessionId) }
                             }
                     }
@@ -78,6 +77,7 @@ private struct Sidebar: View {
                             .tag(AppModel.recentTag(p.sessionId))
                             .contextMenu {
                                 Button("이어서 열기") { model.resume(p) }
+                                Button("Finder 에서 폴더 열기") { openInFinder(p.cwd) }
                                 Button("세션 ID 복사") { copy(p.sessionId) }
                             }
                     }
@@ -85,6 +85,7 @@ private struct Sidebar: View {
             }
         }
         .listStyle(.sidebar)
+        .safeAreaInset(edge: .bottom) { UpdateBanner() }
         .overlay {
             if model.tabs.isEmpty && model.external.isEmpty && model.recent.isEmpty && model.ready {
                 Text("열린 세션이 없어요").foregroundStyle(.secondary)
@@ -137,6 +138,25 @@ private struct SessionRow: View {
         case .working: return "작업 중"
         case .idle: return ""
         }
+    }
+}
+
+/// Finder 에 새 창을 만들게 해서 연다 (⌘N 과 같은 크기).
+/// NSWorkspace.open 은 폴더별로 저장된 창 크기를 써서, 처음 여는 폴더는 작게 뜬다.
+/// Finder 제어 권한을 거부하면 기존 방식으로 연다
+func openInFinder(_ path: String) {
+    let escaped = path.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+    let source = """
+    tell application "Finder"
+        activate
+        set w to make new Finder window
+        set target of w to (POSIX file "\(escaped)" as alias)
+    end tell
+    """
+    var error: NSDictionary?
+    NSAppleScript(source: source)?.executeAndReturnError(&error)
+    if error != nil {
+        NSWorkspace.shared.open(URL(fileURLWithPath: path))
     }
 }
 
@@ -337,6 +357,7 @@ struct NewSessionMenu: View {
     var body: some View {
         Menu {
             Button("폴더 선택…") { model.chooseFolderAndCreate() }
+            Toggle("Remote Control 켜고 시작", isOn: $model.remoteForNew)
             if !model.recentDirs.isEmpty {
                 Divider()
                 Section("최근 폴더") {
@@ -386,10 +407,36 @@ private struct EmptyState: View {
     }
 }
 
+/// 새 버전이 있을 때 사이드바 아래에 뜨는 안내. 설치는 눌러야만 한다
+private struct UpdateBanner: View {
+    @EnvironmentObject var updates: UpdateController
+
+    var body: some View {
+        if let tag = updates.available {
+            Button { updates.promptInstall() } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "arrow.down.circle.fill").foregroundStyle(.blue)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("새 버전 \(tag)").font(.callout).bold()
+                        Text(updates.busy ? (updates.status ?? "") : "눌러서 설치").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(10)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+            }
+            .buttonStyle(.plain)
+            .disabled(updates.busy)
+            .padding(8)
+        }
+    }
+}
+
 // MARK: - 설정
 
 struct SettingsView: View {
     @EnvironmentObject var model: AppModel
+    @EnvironmentObject var updates: UpdateController
 
     var body: some View {
         Form {
@@ -398,9 +445,30 @@ struct SettingsView: View {
                 Toggle("입력 필요 알림", isOn: $model.notifyWaiting)
                 Text("보고 있는 세션의 알림은 띄우지 않아요.").font(.caption).foregroundStyle(.secondary)
             }
+            Section("새 세션") {
+                Toggle("Remote Control 켜고 시작", isOn: $model.remoteForNew)
+                Text("켜 두면 새 세션을 claude --remote-control 로 시작해 폰·웹에서 바로 이어 쓸 수 있어요. + 메뉴에서도 바꿀 수 있어요.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Section("실행") {
                 Toggle("로그인 시 실행", isOn: $model.launchAtLogin)
                 Text("켜 두면 재부팅 후 지난 세션을 자동으로 다시 엽니다.").font(.caption).foregroundStyle(.secondary)
+            }
+            Section("업데이트") {
+                LabeledContent("현재 버전", value: updates.currentVersion)
+                Toggle("새 버전 자동 확인", isOn: $updates.autoCheck)
+                Text("새 버전이 있으면 알려만 드려요. 설치는 직접 눌러야 하고, 세션은 다시 시작할 때 이어서 열립니다.")
+                    .font(.caption).foregroundStyle(.secondary)
+                HStack {
+                    Button(updates.busy ? "확인 중…" : "지금 확인") { updates.check(manual: true) }
+                        .disabled(updates.busy)
+                    if updates.available != nil {
+                        Button("설치…") { updates.promptInstall() }.disabled(updates.busy)
+                    }
+                    if let s = updates.status {
+                        Text(s).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
             }
             Section("Claude Code 훅") {
                 LabeledContent("상태", value: model.hookStatus)

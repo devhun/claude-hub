@@ -70,6 +70,8 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
 
     @Published var notifyDone: Bool { didSet { defaults.set(notifyDone, forKey: "notifyDone") } }
     @Published var notifyWaiting: Bool { didSet { defaults.set(notifyWaiting, forKey: "notifyWaiting") } }
+    /// 새 세션을 Remote Control 을 켠 채로 시작할지
+    @Published var remoteForNew: Bool { didSet { defaults.set(remoteForNew, forKey: "remoteForNew") } }
     @Published var launchAtLogin: Bool {
         didSet {
             guard launchAtLogin != (SMAppService.mainApp.status == .enabled) else { return }
@@ -102,6 +104,7 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
         defaults.register(defaults: ["notifyDone": true, "notifyWaiting": true])
         notifyDone = defaults.bool(forKey: "notifyDone")
         notifyWaiting = defaults.bool(forKey: "notifyWaiting")
+        remoteForNew = defaults.bool(forKey: "remoteForNew")
         launchAtLogin = SMAppService.mainApp.status == .enabled
         super.init()
     }
@@ -110,9 +113,14 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
 
     func bootstrap() {
         Notifier.shared.setup { [weak self] tabId in
+            if tabId == UpdateController.notificationTarget {
+                UpdateController.shared.promptInstall()
+                return
+            }
             self?.selectedId = tabId
             NSApp.activate(ignoringOtherApps: true)
         }
+        UpdateController.shared.start()
         ensureHooks()
         DistributedNotificationCenter.default().addObserver(
             forName: Const.eventNotification, object: nil, queue: .main
@@ -178,6 +186,7 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
 
     func newSession(in dir: String) {
         let tab = SessionTab(sessionId: UUID().uuidString.lowercased(), cwd: dir)
+        tab.wantRemote = remoteForNew
         tabs.append(tab)
         addRecent(dir)
         start(tab)

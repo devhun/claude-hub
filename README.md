@@ -11,6 +11,7 @@ Claude Code 세션 여러 개를 한 창에서 관리하는 macOS 앱.
 - **종료 후 복원**: 앱을 끄면 열린 세션 목록을 저장하고 세션을 끈다. 다시 켜면 그 세션들을 이어서 연다
   - `/exit` · Ctrl-D 로 직접 종료한 세션과 탭을 닫은 세션은 다시 열지 않음
   - 재부팅 때도 같은 흐름 (로그인 시 실행을 켜 두면 부팅 후 자동으로 열림)
+  - 새 세션을 Remote Control 을 켠 채로 시작하는 옵션 (설정 또는 + 메뉴)
   - Remote Control(`/rc`)이 켜져 있던 세션은 `--remote-control` 을 붙여 다시 열어 원격 연결도 이어짐
 - **macOS 알림**: 작업 완료·실패, 권한 요청 등 입력이 필요할 때 (보고 있는 세션은 제외). 알림을 누르면 그 세션으로 이동
 - **Dock 배지**: 입력을 기다리는 세션 수
@@ -19,11 +20,31 @@ Claude Code 세션 여러 개를 한 창에서 관리하는 macOS 앱.
 
 ## 설치
 
+[Releases](https://github.com/devhun/claude-hub/releases/latest) 에서 `ClaudeHub-<버전>-macos-universal.zip` 을 받아 풀고 `Claude Hub.app` 을 `/Applications` 로 옮긴다.
+ad-hoc 서명이라 처음 열 때 Gatekeeper 가 막으면 아래 명령으로 격리 속성을 지운다.
+
 ```bash
-./build.sh --install   # 빌드 → /Applications/Claude Hub.app 설치 → 실행
+xattr -dr com.apple.quarantine "/Applications/Claude Hub.app"
 ```
 
-Xcode Command Line Tools(Swift 5.9 이상)가 필요하다. 처음 실행하면 알림 권한을 묻는다.
+직접 빌드하려면 Xcode Command Line Tools(Swift 5.9 이상)가 필요하다.
+
+```bash
+./build.sh --install   # 빌드 → /Applications/Claude Hub.app 설치 → 실행 (버전 0.0.0-dev)
+```
+
+처음 실행하면 알림 권한을 묻는다.
+
+## 업데이트
+
+시작 15초 후와 이후 1시간마다 새 릴리즈를 확인한다. **설치는 자동으로 하지 않는다.** 앱을 다시 시작하면 실행 중인 claude 가 꺼지므로, 작업 도중에 저절로 재시작되지 않게 하기 위해서다.
+
+- 새 버전이 있으면 한 번 알림을 띄우고 사이드바 아래에 안내를 보여 준다. 눌러야 설치한다
+- 설치 전에 실행 중·작업 중인 세션을 알려 주고 확인을 받는다. 설치 후 다시 시작하면 세션은 `--resume` 으로 이어서 열린다
+- 메뉴 `Claude Hub → 업데이트 확인…` 또는 설정에서 바로 확인할 수 있다. 자동 확인은 설정에서 끌 수 있다
+- `api.github.com` 대신 `https://github.com/devhun/claude-hub/releases/latest` 의 리다이렉트에서 최신 태그를 읽어 API 호출 한도에 걸리지 않는다
+- zip 은 릴리즈의 `checksums.txt`(SHA-256)로 검증한 뒤 교체한다
+- 직접 빌드한 앱(`0.0.0-dev`)은 자동 확인하지 않는다. 수동 확인하면 최신 릴리즈로 바꿀 수 있다
 
 ## 단축키
 
@@ -76,6 +97,7 @@ Xcode Command Line Tools(Swift 5.9 이상)가 필요하다. 처음 실행하면 
 ```bash
 swift build              # 디버그 빌드
 ./build.sh               # build/Claude Hub.app 만 생성
+UNIVERSAL=1 VERSION=1.2.3 ./build.sh   # 릴리즈와 같은 유니버설 빌드
 ./Scripts/make-icon.sh   # 아이콘 다시 만들기 (Scripts/make-icon.swift → Resources/AppIcon.icns)
 ```
 
@@ -88,6 +110,16 @@ swift build              # 디버그 빌드
 | `CLAUDE_HUB_HOME` | `~/Library/Application Support/Claude Hub` |
 
 `.app` 번들이 아닌 곳에서 실행하면(`swift run` 등) 훅을 등록하지 않는다.
+
+## 릴리즈
+
+`v*` 태그를 푸시하면 GitHub Actions(macOS 러너)가 유니버설로 빌드해 Release 에 zip 과 `checksums.txt` 를 올린다.
+앱 버전은 태그에서 가져온다 (`v1.2.0` → `1.2.0`).
+
+```bash
+git tag v1.2.0
+git push origin v1.2.0
+```
 
 ## 라이선스
 

@@ -15,9 +15,11 @@
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.2.0</string>
+    <string>0.0.0-dev</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>0</string>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>세션 폴더를 Finder 새 창으로 열 때 사용합니다.</string>
     <key>LSMinimumSystemVersion</key>
     <string>13.0</string>
 </dict>

@@ -2,19 +2,38 @@
 # Claude Hub.app 빌드
 #   ./build.sh            → build/Claude Hub.app 생성
 #   ./build.sh --install  → 빌드 후 /Applications 에 설치하고 실행
+#
+#   VERSION=1.2.3 ./build.sh   → 번들 버전 지정 (CI 에서 태그 값 사용). 없으면 0.0.0-dev
+#   UNIVERSAL=1 ./build.sh     → x86_64 + arm64 유니버설 빌드
 set -euo pipefail
 cd "$(dirname "$0")"
 
-swift build -c release
+if [[ -n "${UNIVERSAL:-}" ]]; then
+    # 아키텍처별로 빌드해 lipo 로 합친다 (Xcode 없이 Command Line Tools 만으로 가능)
+    for arch in arm64 x86_64; do
+        swift build -c release --arch "$arch" ${SWIFT_BUILD_FLAGS:-}
+    done
+    mkdir -p build
+    BIN="build/ClaudeHub-universal"
+    lipo -create .build/arm64-apple-macosx/release/ClaudeHub .build/x86_64-apple-macosx/release/ClaudeHub -output "$BIN"
+else
+    swift build -c release ${SWIFT_BUILD_FLAGS:-}
+    BIN=".build/release/ClaudeHub"
+fi
 
 APP="build/Claude Hub.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp .build/release/ClaudeHub "$APP/Contents/MacOS/ClaudeHub"
+cp "$BIN" "$APP/Contents/MacOS/ClaudeHub"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
+if [[ -n "${VERSION:-}" ]]; then
+    /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$APP/Contents/Info.plist"
+    /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $VERSION" "$APP/Contents/Info.plist"
+fi
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 codesign --force --sign - --identifier kr.huns.claudehub "$APP"
-echo "빌드 완료: $APP"
+lipo -info "$APP/Contents/MacOS/ClaudeHub"
+echo "빌드 완료: $APP ($(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist"))"
 
 if [[ "${1:-}" == "--install" ]]; then
     # 실행 중이면 정상 종료를 요청한다 (열린 세션 목록을 저장하고 세션을 끔 → 새 버전이 --resume 으로 다시 엶)

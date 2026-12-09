@@ -5,16 +5,25 @@ struct ClaudeHubApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @ObservedObject private var model = AppModel.shared
 
+    @ObservedObject private var updates = UpdateController.shared
+
     var body: some Scene {
         Window("Claude Hub", id: "main") {
             ContentView()
                 .environmentObject(model)
+                .environmentObject(updates)
                 .frame(minWidth: 820, minHeight: 520)
         }
-        .commands { HubCommands(model: model) }
+        .commands {
+            HubCommands(model: model)
+            CommandGroup(after: .appInfo) {
+                Button("업데이트 확인…") { updates.check(manual: true) }
+                    .disabled(updates.busy)
+            }
+        }
 
         Settings {
-            SettingsView().environmentObject(model)
+            SettingsView().environmentObject(model).environmentObject(updates)
         }
     }
 }
