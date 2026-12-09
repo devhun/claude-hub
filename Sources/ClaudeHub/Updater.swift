@@ -236,8 +236,9 @@ final class UpdateController: ObservableObject {
     func start() {
         guard !updater.isDevBuild else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in self?.check(manual: false) }
+        // 메인 런루프의 타이머라 메인 스레드에서 불린다
         timer = Timer.scheduledTimer(withTimeInterval: Self.checkInterval, repeats: true) { [weak self] _ in
-            self?.check(manual: false)
+            MainActor.assumeIsolated { self?.check(manual: false) }
         }
     }
 

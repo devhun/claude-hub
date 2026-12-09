@@ -141,21 +141,37 @@ private struct SessionRow: View {
     }
 }
 
-/// Finder 에 새 창을 만들게 해서 연다 (⌘N 과 같은 크기).
-/// NSWorkspace.open 은 폴더별로 저장된 창 크기를 써서, 처음 여는 폴더는 작게 뜬다.
+/// Finder 새 창으로 폴더를 연다.
+/// NSWorkspace.open 이나 그냥 새 창을 만드는 방식은 폴더마다 저장된 창 크기를 써서,
+/// 처음 여는 폴더는 작게 뜬다. 그래서 창 크기를 직접 정한다:
+/// 열린 Finder 창이 있으면 맨 앞 창과 같은 크기(살짝 비켜서), 없으면 화면의 70% 크기로 가운데에.
 /// Finder 제어 권한을 거부하면 기존 방식으로 연다
 func openInFinder(_ path: String) {
     let escaped = path.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+    // AppleScript 의 bounds 는 주 화면 왼쪽 위 기준 {left, top, right, bottom}
+    var fallback = "{100, 100, 1100, 750}"
+    if let screen = NSScreen.screens.first, let visible = NSScreen.main?.visibleFrame {
+        let w = visible.width * 0.7, h = visible.height * 0.7
+        let left = visible.minX + (visible.width - w) / 2
+        let top = screen.frame.maxY - visible.maxY + (visible.height - h) / 2
+        fallback = "{\(Int(left)), \(Int(top)), \(Int(left + w)), \(Int(top + h))}"
+    }
     let source = """
     tell application "Finder"
+        set b to \(fallback)
+        if (count of Finder windows) > 0 then
+            set {l, t, r, bt} to bounds of Finder window 1
+            set b to {l + 24, t + 24, r + 24, bt + 24}
+        end if
+        set w to make new Finder window to (POSIX file "\(escaped)" as alias)
+        set bounds of w to b
         activate
-        set w to make new Finder window
-        set target of w to (POSIX file "\(escaped)" as alias)
     end tell
     """
     var error: NSDictionary?
     NSAppleScript(source: source)?.executeAndReturnError(&error)
-    if error != nil {
+    if let error {
+        NSLog("[ClaudeHub] Finder 열기 실패: \(error)")
         NSWorkspace.shared.open(URL(fileURLWithPath: path))
     }
 }
