@@ -6,13 +6,20 @@ struct LiveSession {
     let sessionId: String
     let pid: Int
     let name: String?
+    /// user (/rename 으로 지은 이름) / derived (폴더명으로 자동 생성)
+    let nameSource: String?
     let cwd: String?
     /// Claude 가 기록하는 상태 (idle / busy)
     let status: String?
     /// Remote Control 로 연결된 세션에만 있는 값
     let bridgeSessionId: String?
+    /// interactive (터미널에서 직접 연 세션) / 그 밖의 백그라운드 실행
+    let kind: String?
+    let startedAt: Date?
 
     var isRemote: Bool { !(bridgeSessionId ?? "").isEmpty }
+    /// 자동으로 붙은 이름은 버리고 직접 지은 이름만 쓴다
+    var userName: String? { nameSource == "derived" ? nil : name }
 }
 
 enum LiveSessions {
@@ -36,9 +43,12 @@ enum LiveSessions {
             result[sid] = LiveSession(
                 sessionId: sid, pid: pid,
                 name: o["name"] as? String,
+                nameSource: o["nameSource"] as? String,
                 cwd: o["cwd"] as? String,
                 status: o["status"] as? String,
-                bridgeSessionId: o["bridgeSessionId"] as? String)
+                bridgeSessionId: o["bridgeSessionId"] as? String,
+                kind: o["kind"] as? String,
+                startedAt: startedAt.map { Date(timeIntervalSince1970: $0 / 1000) })
         }
         return result
     }

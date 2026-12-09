@@ -58,6 +58,12 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
     @Published private(set) var recentDirs: [String] = []
     @Published private(set) var hookStatus = "확인 중…"
     @Published private(set) var ready = false
+    /// 앱 밖(iTerm 등)에서 실행 중인 세션
+    @Published private(set) var external: [LiveSession] = []
+    /// 최근 대화 기록 중 열려 있지 않은 것
+    @Published private(set) var recent: [PastSession] = []
+    /// 앱 밖 세션의 대화 제목 (sessionId → 제목)
+    @Published private(set) var externalTitles: [String: String] = [:]
 
     @Published var notifyDone: Bool { didSet { defaults.set(notifyDone, forKey: "notifyDone") } }
     @Published var notifyWaiting: Bool { didSet { defaults.set(notifyWaiting, forKey: "notifyWaiting") } }
@@ -74,6 +80,10 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
     }
 
     var selected: SessionTab? { tabs.first { $0.id == selectedId } }
+    var selectedExternal: LiveSession? { external.first { Self.externalTag($0.sessionId) == selectedId } }
+    var selectedRecent: PastSession? { recent.first { Self.recentTag($0.sessionId) == selectedId } }
+    static func externalTag(_ sid: String) -> String { "ext:" + sid }
+    static func recentTag(_ sid: String) -> String { "past:" + sid }
     var waitingCount: Int { tabs.filter { $0.running && $0.activity == .waiting }.count }
     var hasRunning: Bool { tabs.contains { $0.running } }
 
@@ -82,6 +92,8 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
     private var quitting = false
     private var timer: Timer?
     private var lastWaitingNotice: [String: Date] = [:]
+    private var adopting: Set<String> = []
+    private var lastRecentScan = Date.distantPast
 
     private override init() {
         defaults.register(defaults: ["notifyDone": true, "notifyWaiting": true])
@@ -128,6 +140,7 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
         }
         // 복원이 끝나기 전에는 저장하지 않는다 (빈 목록으로 덮어쓰지 않도록)
         ready = true
+        refreshLive()
         selectedId = tabs.contains { $0.id == ws.selectedId } ? ws.selectedId : tabs.first?.id
         save()
     }
@@ -204,6 +217,68 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
             execName: "claude", currentDirectory: tab.cwd)
     }
 
+    /// 지난 대화를 새 탭에서 이어서 연다
+    func resume(sessionId: String, cwd: String) {
+        if let t = tabs.first(where: { $0.sessionId == sessionId }) {
+            selectedId = t.id
+            return
+        }
+        let tab = SessionTab(sessionId: sessionId, cwd: cwd)
+        tabs.append(tab)
+        addRecent(cwd)
+        start(tab)
+        recent.removeAll { $0.sessionId == sessionId }
+        selectedId = tab.id
+        save()
+    }
+
+    func resume(_ past: PastSession) { resume(sessionId: past.sessionId, cwd: past.cwd) }
+
+    /// 다른 터미널에서 실행 중인 세션을 끝내고 앱에서 이어서 연다
+    func adopt(_ sessions: [LiveSession]) {
+        let list = sessions.filter { !adopting.contains($0.sessionId) }
+        guard !list.isEmpty else { return }
+        let alert = NSAlert()
+        alert.messageText = list.count == 1
+            ? "‘\(name(list[0]))’ 세션을 앱으로 가져올까요?"
+            : "세션 \(list.count)개를 앱으로 가져올까요?"
+        var info = "지금 실행 중인 터미널의 Claude 를 종료하고, 같은 대화를 앱에서 이어서 엽니다."
+        let busy = list.filter { $0.status == "busy" }
+        if !busy.isEmpty {
+            info += "\n\n작업 중인 세션이 있어요 (\(busy.map(name).joined(separator: ", "))). 진행 중인 작업은 중단됩니다."
+        }
+        alert.informativeText = info
+        alert.addButton(withTitle: "가져오기")
+        alert.addButton(withTitle: "취소")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+        for s in list {
+            adopting.insert(s.sessionId)
+            kill(pid_t(s.pid), SIGTERM)
+        }
+        let deadline = Date().addingTimeInterval(5)
+        func wait() {
+            let alive = list.filter { kill(pid_t($0.pid), 0) == 0 }
+            if !alive.isEmpty && Date() < deadline {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: wait)
+                return
+            }
+            alive.forEach { kill(pid_t($0.pid), SIGKILL) }
+            for s in list {
+                adopting.remove(s.sessionId)
+                external.removeAll { $0.sessionId == s.sessionId }
+                resume(sessionId: s.sessionId, cwd: s.cwd ?? NSHomeDirectory())
+            }
+        }
+        wait()
+    }
+
+    func name(_ s: LiveSession) -> String {
+        if let n = s.userName, !n.isEmpty { return n }
+        if let t = externalTitles[s.sessionId] { return t }
+        return ((s.cwd ?? "") as NSString).lastPathComponent
+    }
+
     func reopen(_ tab: SessionTab) {
         guard !tab.running else { return }
         tab.terminal.feed(text: "\r\n")
@@ -228,6 +303,7 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
         }
         save()
         updateBadge()
+        refreshRecent()
     }
 
     func closeSelected() { if let t = selected { close(t) } }
@@ -308,6 +384,7 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
             tab.waitingMessage = nil
             self.save()
             self.updateBadge()
+            self.refreshRecent()
         }
     }
 
@@ -351,12 +428,44 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
     }
 
     /// 세션 이름과 Remote Control 연결 여부는 ~/.claude/sessions 에서 읽는다
+    /// 앱 밖에서 실행 중인 세션도 같이 찾는다
     private func refreshLive() {
+        guard ready else { return }
         let live = LiveSessions.scan()
         for tab in tabs {
             let l = live[tab.sessionId]
             if tab.remote != (l?.isRemote ?? false) { tab.remote = l?.isRemote ?? false }
-            if let n = l?.name, tab.liveName != n { tab.liveName = n }
+            if let n = l?.userName, tab.liveName != n { tab.liveName = n }
+        }
+        let mine = Set(tabs.map(\.sessionId))
+        let ext = live.values
+            .filter { !mine.contains($0.sessionId) && !adopting.contains($0.sessionId) && ($0.kind ?? "interactive") == "interactive" }
+            .sorted { ($0.startedAt ?? .distantPast) > ($1.startedAt ?? .distantPast) }
+        if ext.map(\.sessionId) != external.map(\.sessionId)
+            || zip(ext, external).contains(where: { $0.status != $1.status || $0.name != $1.name || $0.isRemote != $1.isRemote }) {
+            external = ext
+            refreshRecent()
+        } else if Date().timeIntervalSince(lastRecentScan) > 60 {
+            refreshRecent()
+        }
+    }
+
+    /// 최근 대화 기록 목록 (파일을 읽으므로 백그라운드에서)
+    func refreshRecent() {
+        guard ready else { return }
+        lastRecentScan = Date()
+        let exclude = Set(tabs.map(\.sessionId)).union(external.map(\.sessionId)).union(adopting)
+        let extIds = external.map(\.sessionId)
+        DispatchQueue.global(qos: .utility).async {
+            let list = History.recent(excluding: exclude)
+            var titles: [String: String] = [:]
+            for sid in extIds { titles[sid] = History.title(sessionId: sid) }
+            DispatchQueue.main.async {
+                if titles != self.externalTitles { self.externalTitles = titles }
+                let mine = Set(self.tabs.map(\.sessionId)).union(self.external.map(\.sessionId))
+                let filtered = list.filter { !mine.contains($0.sessionId) }
+                if filtered != self.recent { self.recent = filtered }
+            }
         }
     }
 

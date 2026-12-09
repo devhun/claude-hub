@@ -12,6 +12,10 @@ struct ContentView: View {
         } detail: {
             if let tab = model.selected {
                 SessionDetail(tab: tab)
+            } else if let ext = model.selectedExternal {
+                ExternalDetail(session: ext)
+            } else if let past = model.selectedRecent {
+                RecentDetail(past: past)
             } else {
                 EmptyState()
             }
@@ -19,7 +23,10 @@ struct ContentView: View {
         .toolbar {
             ToolbarItem(placement: .primaryAction) { NewSessionMenu() }
         }
-        .navigationTitle(model.selected?.displayName ?? "Claude Hub")
+        .navigationTitle(model.selected?.displayName
+            ?? model.selectedExternal.map(model.name)
+            ?? model.selectedRecent?.displayName
+            ?? "Claude Hub")
     }
 }
 
@@ -39,19 +46,47 @@ private struct Sidebar: View {
                             Button("Finder 에서 폴더 열기") {
                                 NSWorkspace.shared.open(URL(fileURLWithPath: tab.cwd))
                             }
-                            Button("세션 ID 복사") {
-                                NSPasteboard.general.clearContents()
-                                NSPasteboard.general.setString(tab.sessionId, forType: .string)
-                            }
+                            Button("세션 ID 복사") { copy(tab.sessionId) }
                             Divider()
                             Button("세션 닫기") { model.close(tab) }
                         }
                 }
             }
+            if !model.external.isEmpty {
+                Section {
+                    ForEach(model.external, id: \.sessionId) { s in
+                        ExternalRow(session: s)
+                            .tag(AppModel.externalTag(s.sessionId))
+                            .contextMenu {
+                                Button("앱으로 가져오기") { model.adopt([s]) }
+                                Button("세션 ID 복사") { copy(s.sessionId) }
+                            }
+                    }
+                } header: {
+                    HStack {
+                        Text("다른 터미널에서 실행 중")
+                        Spacer()
+                        Button("모두 가져오기") { model.adopt(model.external) }
+                            .buttonStyle(.borderless).font(.caption)
+                    }
+                }
+            }
+            if !model.recent.isEmpty {
+                Section("최근 세션") {
+                    ForEach(model.recent) { p in
+                        RecentRow(past: p)
+                            .tag(AppModel.recentTag(p.sessionId))
+                            .contextMenu {
+                                Button("이어서 열기") { model.resume(p) }
+                                Button("세션 ID 복사") { copy(p.sessionId) }
+                            }
+                    }
+                }
+            }
         }
         .listStyle(.sidebar)
         .overlay {
-            if model.tabs.isEmpty && model.ready {
+            if model.tabs.isEmpty && model.external.isEmpty && model.recent.isEmpty && model.ready {
                 Text("열린 세션이 없어요").foregroundStyle(.secondary)
             } else if !model.ready {
                 ProgressView("지난 세션 여는 중…").controlSize(.small)
@@ -101,6 +136,129 @@ private struct SessionRow: View {
         case .waiting: return "입력 필요"
         case .working: return "작업 중"
         case .idle: return ""
+        }
+    }
+}
+
+private func copy(_ text: String) {
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(text, forType: .string)
+}
+
+private struct ExternalRow: View {
+    @EnvironmentObject var model: AppModel
+    let session: LiveSession
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "terminal").font(.caption).foregroundStyle(.secondary).padding(.top, 2)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 4) {
+                    Text(model.name(session)).lineLimit(1)
+                    if session.isRemote {
+                        Image(systemName: "antenna.radiowaves.left.and.right")
+                            .font(.caption2).foregroundStyle(.blue)
+                            .help("Remote Control 연결됨")
+                    }
+                }
+                Text(shortPath(session.cwd ?? "")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            if session.status == "busy" {
+                Text("작업 중").font(.caption2).foregroundStyle(.green)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+}
+
+private struct RecentRow: View {
+    let past: PastSession
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "clock.arrow.circlepath").font(.caption).foregroundStyle(.secondary).padding(.top, 2)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(past.displayName).lineLimit(1)
+                Text(shortPath(past.cwd)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            Text(past.modified, format: .relative(presentation: .numeric))
+                .font(.caption2).foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 2)
+    }
+}
+
+/// 사이드바에서 앱 밖 세션·지난 세션을 골랐을 때 보이는 안내
+private struct InfoCard<Actions: View>: View {
+    let icon: String
+    let title: String
+    let lines: [(String, String)]
+    let note: String
+    @ViewBuilder let actions: Actions
+
+    var body: some View {
+        VStack(spacing: 16) {
+            Image(systemName: icon).font(.system(size: 40)).foregroundStyle(.secondary)
+            Text(title).font(.title2).bold().multilineTextAlignment(.center)
+            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 6) {
+                ForEach(lines, id: \.0) { k, v in
+                    GridRow {
+                        Text(k).foregroundStyle(.secondary)
+                        Text(v).textSelection(.enabled)
+                    }
+                }
+            }
+            .font(.callout)
+            Text(note).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            HStack { actions }.controlSize(.large)
+        }
+        .padding(40)
+        .frame(maxWidth: 520)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+private struct ExternalDetail: View {
+    @EnvironmentObject var model: AppModel
+    let session: LiveSession
+
+    var body: some View {
+        InfoCard(
+            icon: "terminal", title: model.name(session),
+            lines: [
+                ("폴더", shortPath(session.cwd ?? "")),
+                ("상태", session.status == "busy" ? "작업 중" : "대기"),
+                ("Remote Control", session.isRemote ? "연결됨" : "연결 안 됨"),
+                ("시작", session.startedAt.map { $0.formatted(date: .abbreviated, time: .shortened) } ?? "-"),
+                ("PID", "\(session.pid)"),
+            ],
+            note: "iTerm 같은 다른 터미널에서 실행 중인 세션이에요.\n가져오면 그 터미널의 Claude 를 종료하고 같은 대화를 앱에서 이어서 엽니다."
+        ) {
+            Button("앱으로 가져오기") { model.adopt([session]) }.keyboardShortcut(.defaultAction)
+            if model.external.count > 1 {
+                Button("모두 가져오기 (\(model.external.count))") { model.adopt(model.external) }
+            }
+        }
+    }
+}
+
+private struct RecentDetail: View {
+    @EnvironmentObject var model: AppModel
+    let past: PastSession
+
+    var body: some View {
+        InfoCard(
+            icon: "clock.arrow.circlepath", title: past.displayName,
+            lines: [
+                ("폴더", shortPath(past.cwd)),
+                ("마지막 사용", past.modified.formatted(date: .abbreviated, time: .shortened)),
+                ("세션 ID", past.sessionId),
+            ],
+            note: "지금은 실행 중이 아닌 대화예요. 열면 claude --resume 으로 이어서 시작합니다."
+        ) {
+            Button("이어서 열기") { model.resume(past) }.keyboardShortcut(.defaultAction)
         }
     }
 }
@@ -201,8 +359,14 @@ private struct EmptyState: View {
             Text("Claude Hub").font(.title2).bold()
             Text("폴더를 골라 Claude 세션을 시작하세요.\n앱을 껐다 켜도 열려 있던 세션을 이어서 엽니다.")
                 .multilineTextAlignment(.center).foregroundStyle(.secondary)
-            Button("새 세션…") { model.chooseFolderAndCreate() }
-                .controlSize(.large).keyboardShortcut(.defaultAction)
+            HStack {
+                Button("새 세션…") { model.chooseFolderAndCreate() }
+                    .keyboardShortcut(.defaultAction)
+                if !model.external.isEmpty {
+                    Button("실행 중인 세션 \(model.external.count)개 가져오기") { model.adopt(model.external) }
+                }
+            }
+            .controlSize(.large)
             if !model.recentDirs.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("최근 폴더").font(.caption).foregroundStyle(.secondary)
