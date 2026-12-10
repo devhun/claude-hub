@@ -139,7 +139,12 @@ private struct Sidebar: View {
                 }
             }
         }
-        .safeAreaInset(edge: .bottom) { UpdateBanner() }
+        .safeAreaInset(edge: .bottom) {
+            VStack(spacing: 0) {
+                QuitAfterWorkBanner()
+                UpdateBanner()
+            }
+        }
         .overlay {
             if !model.ready {
                 ProgressView("지난 세션 여는 중…").controlSize(.small)
@@ -981,6 +986,36 @@ private struct EmptyState: View {
 }
 
 /// 새 버전이 있을 때 사이드바 아래에 뜨는 안내. 설치는 눌러야만 한다
+/// '끝나면 종료'를 골랐을 때 사이드바 아래 안내
+private struct QuitAfterWorkBanner: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        if model.quitAfterWork {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("작업이 끝나면 종료해요").font(.callout).bold()
+                        Text("남은 세션 \(model.busyTabs.count)개: "
+                             + model.busyTabs.map(\.displayName).joined(separator: ", "))
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    }
+                }
+                HStack {
+                    Button("지금 종료") { quitApp(force: true) }
+                    Button("취소") { model.cancelQuitAfterWork() }
+                }
+                .controlSize(.small)
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+            .padding(8)
+        }
+    }
+}
+
 private struct UpdateBanner: View {
     @EnvironmentObject var updates: UpdateController
 

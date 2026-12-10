@@ -336,7 +336,7 @@ final class UpdateController: ObservableObject {
                     try self.updater.launchInstaller(newApp: newApp)
                     self.status = "다시 시작하는 중…"
                     // 정상 종료 경로: 세션 목록 저장 → claude 종료 → 교체 → 새 버전이 --resume 으로 복원
-                    quitApp()
+                    quitApp(force: true)
                 } catch {
                     self.status = "설치 실패: \(error.localizedDescription)"
                     Self.alert("업데이트 설치 실패", error.localizedDescription)

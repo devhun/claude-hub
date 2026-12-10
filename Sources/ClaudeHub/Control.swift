@@ -55,7 +55,7 @@ enum Control {
         case "quit":
             report("quit")
             // 메인 큐 블록 안에서 바로 끝내면 세션 종료를 기다리는 단계가 돌지 못해 멈춘다
-            quitApp()
+            quitApp(force: true)
         default:
             report("unknown \(info["cmd"] ?? "")")
         }

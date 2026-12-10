@@ -71,6 +71,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// 앱을 끄면 열린 세션 목록을 저장하고 세션을 모두 끈다 (다음 실행 때 --resume 으로 다시 엶)
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        // 작업 중인 세션이 있으면 바로 끄지 않고 물어본다 (끝나면 종료 / 지금 종료 / 취소)
+        guard AppModel.shared.confirmQuitWithBusySessions() else { return .terminateCancel }
         AppModel.shared.prepareQuit {
             NSApp.reply(toApplicationShouldTerminate: true)
         }

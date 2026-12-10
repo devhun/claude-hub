@@ -1077,6 +1077,72 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
         let n = attentionCount + (testBadge ? 1 : 0)
         NSApp.dockTile.badgeLabel = n > 0 ? "\(n)" : nil
         objectWillChange.send()
+        checkQuitAfterWork()
+    }
+
+    // MARK: - 작업 중 종료 막기
+
+    /// 작업 중이거나 입력을 기다리는 세션 (끄면 진행 중인 작업이 끊긴다)
+    var busyTabs: [SessionTab] { tabs.filter { $0.running && ($0.activity == .working || $0.activity == .waiting) } }
+    /// 작업이 끝나면 종료하기로 한 상태
+    @Published private(set) var quitAfterWork = false
+    /// 재시동·로그아웃·시스템 종료 때문에 종료하는 중 (macOS 가 앱 종료 전에 알려 준다)
+    private var poweringOff = false
+    /// 확인 없이 끈다 (업데이트 설치처럼 이미 따로 확인받은 경우)
+    var forceQuit = false
+    private var powerObserver: NSObjectProtocol?
+
+    /// 종료 요청 때 작업 중인 세션이 있으면 물어본다. 지금 끄면 true
+    func confirmQuitWithBusySessions() -> Bool {
+        if powerObserver == nil {
+            powerObserver = NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.willPowerOffNotification, object: nil, queue: .main
+            ) { [weak self] _ in MainActor.assumeIsolated { self?.poweringOff = true } }
+        }
+        let busy = busyTabs
+        if forceQuit || busy.isEmpty { return true }
+        let powerOff = poweringOff
+        poweringOff = false
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "작업 중인 세션이 \(busy.count)개 있어요"
+        var info = busy.map { "• \($0.displayName) — \($0.activity == .waiting ? "입력 필요" : "작업 중")" }
+            .joined(separator: "\n")
+        info += "\n\n지금 끄면 진행 중인 작업이 중단돼요."
+        if powerOff {
+            info += "\n'끝나면 종료'를 고르면 재시동·로그아웃을 멈추고, 작업이 끝나면 앱을 끈 뒤 알려 드려요."
+        }
+        alert.informativeText = info
+        alert.addButton(withTitle: "끝나면 종료")
+        alert.addButton(withTitle: "지금 종료")
+        alert.addButton(withTitle: "취소")
+        NSApp.activate(ignoringOtherApps: true)
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            quitAfterWorkForPowerOff = powerOff
+            quitAfterWork = true
+            return false
+        case .alertSecondButtonReturn:
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// 재시동 중에 '끝나면 종료'를 골랐는지 (끝난 뒤 다시 재시동하라고 알려 준다)
+    private var quitAfterWorkForPowerOff = false
+
+    func cancelQuitAfterWork() { quitAfterWork = false }
+
+    /// 기다리던 작업이 모두 끝났으면 앱을 끈다
+    private func checkQuitAfterWork() {
+        guard quitAfterWork, busyTabs.isEmpty else { return }
+        quitAfterWork = false
+        if quitAfterWorkForPowerOff {
+            Notifier.shared.post(title: "작업이 모두 끝났어요", subtitle: nil,
+                                 body: "Claude Hub 를 종료했어요. 이제 재시동·로그아웃할 수 있어요.", tabId: nil)
+        }
+        quitApp(force: true)
     }
 }
 
@@ -1106,7 +1172,10 @@ struct Toast: Equatable {
 /// GCD 메인 큐 블록 안에서 NSApp.terminate 를 부르면, 종료 처리(.terminateLater)가 그 블록 안에서
 /// 런루프를 돌며 기다리는 동안 메인 큐의 다른 블록(세션 종료 확인)이 실행되지 못해 멈춘다.
 /// 그래서 큐가 아닌 런루프에서 실행되도록 넘긴다
-func quitApp() {
+/// force: 작업 중인 세션 확인 없이 끈다 (업데이트 설치 등 이미 따로 확인받은 경우)
+@MainActor
+func quitApp(force: Bool = false) {
+    if force { AppModel.shared.forceQuit = true }
     RunLoop.main.perform(inModes: [.common]) { NSApp.terminate(nil) }
 }
 
