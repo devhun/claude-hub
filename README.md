@@ -1,6 +1,22 @@
-# Claude Hub
+<p align="center">
+  <img src="docs/images/icon.png" width="128" alt="Claude Hub 아이콘">
+</p>
 
-Claude Code 세션 여러 개를 한 창에서 관리하는 macOS 앱.
+<h1 align="center">Claude Hub</h1>
+
+<p align="center">Claude Code 세션 여러 개를 한 창에서 관리하는 macOS 앱</p>
+
+<p align="center">
+  <a href="https://github.com/devhun/claude-hub/releases/latest"><img src="https://img.shields.io/github/v/release/devhun/claude-hub?label=%EB%A6%B4%EB%A6%AC%EC%A6%88" alt="최신 릴리즈"></a>
+  <img src="https://img.shields.io/badge/macOS-13%2B-000000?logo=apple&logoColor=white" alt="macOS 13 이상">
+  <img src="https://img.shields.io/badge/Swift-SwiftUI-F05138?logo=swift&logoColor=white" alt="Swift · SwiftUI">
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/devhun/claude-hub?label=%EB%9D%BC%EC%9D%B4%EC%84%A0%EC%8A%A4" alt="MIT 라이선스"></a>
+</p>
+
+<p align="center">
+  <img src="docs/images/main.png" width="900" alt="Claude Hub 메인 화면: 왼쪽에 프로필별 세션 목록과 사용량, 오른쪽에 Claude Code 터미널과 상태 막대">
+</p>
+<p align="center"><sub>스크린샷의 프로젝트·계정·대화는 모두 시연용 예시입니다.</sub></p>
 
 > 개인이 만든 비공식 도구이며 Anthropic 과 관련이 없다.
 
@@ -13,14 +29,17 @@ Claude Code 세션 여러 개를 한 창에서 관리하는 macOS 앱.
   - 재부팅 때도 같은 흐름 (로그인 시 실행을 켜 두면 부팅 후 자동으로 열림)
   - 새 세션을 Remote Control 을 켠 채로 시작하는 옵션 (툴바의 안테나 버튼 또는 설정)
   - Remote Control(`/rc`)이 켜져 있던 세션은 `--remote-control` 을 붙여 다시 열어 원격 연결도 이어짐
-- **macOS 알림**: 작업 완료·실패, 권한 요청 등 입력이 필요할 때 (보고 있는 세션은 제외). 알림을 누르면 그 세션으로 이동 (다른 프로필 탭이면 전환, 앱이 꺼져 있었으면 복원 뒤 이동)
+- **macOS 알림**: 작업 완료·실패, 권한 요청 등 입력이 필요할 때 (보고 있는 세션은 제외). 알림을 누르면 그 세션의 터미널로 이동 (Git 탭을 보고 있었어도 터미널로, 다른 프로필 탭이면 전환, 앱이 꺼져 있었으면 복원 뒤 이동)
   - 제목: 종류와 세션 이름 (`✅ 작업 완료` · `❌ 작업 실패` · `✋ 입력 필요`)
   - 부제목: 마지막으로 보낸 요청 (`💬`)
   - 본문: Claude 답변 앞부분 (`🤖`), 권한 요청이면 도구 이름 (`🔐`), 답변이 없으면 작업 폴더 (`📁`)
 - **Dock 배지**: 입력을 기다리는 세션과, 보지 않는 사이 작업을 마친 세션 수. 마친 세션은 사이드바에 "완료" 로 표시되고 열거나 다시 입력하면 지워진다
 - **사용량**: 사이드바에 프로필별 5시간·1주일 사용량과 리셋까지 남은 시간 (설정에서 사용한 양 / 남은 양 선택)
 - **상태 막대**: 터미널 아래에 작업 폴더·git 상태·모델·컨텍스트·비용·시간·변경 줄 수·버전
-- **git 창**: 상태 막대의 브랜치를 누르면 그 폴더의 git 창을 연다
+- **Git 탭**: 세션 화면 위 터미널 | Git 탭 (⇧⌘G). VS Code 워크스페이스처럼 세션을 연 폴더 아래(8단계까지)의 git 저장소를 모두 트리로 보여 주고, 고른 저장소의 변경·브랜치·로그를 연다
+  - 목록과 화면은 세션마다 기억해 탭을 오가면 바로 보이고, 들어올 때마다 뒤에서 다시 읽는다
+  - `node_modules`·`build` 같은 폴더는 건너뛴다
+- **git 창**: 상태 막대의 브랜치를 누르면 지금 작업 폴더의 저장소를 연다. 세션을 연 폴더 아래 저장소면 Git 탭에서 그 저장소를 고르고, 그 밖이면 따로 git 창을 띄운다
   - 변경: 스테이지됨·변경됨·추적 안 함을 폴더 > 파일 트리로 보여 주고, 파일·폴더 단위로 스테이지·취소. 파일을 누르면 diff
   - 브랜치: 로컬·원격 목록. 누르면 로그에서 그 커밋으로 이동
   - 로그: 색 선 그래프. 범위는 로컬 / 현재 브랜치 / 전체(기본) 중 선택하고, 현재 브랜치를 맨 왼쪽 열에 고정
@@ -34,6 +53,47 @@ Claude Code 세션 여러 개를 한 창에서 관리하는 macOS 앱.
   - 추가할 때 기존 프로필 설정을 항목별로 골라 복사 (settings.json, CLAUDE.md 와 그 안에서 참조하는 폴더, skills·agents·commands 등, 플러그인, MCP 서버). 파일 안의 설정 경로는 새 프로필 경로로 치환
   - 만든 뒤 `claude auth login` 으로 바로 로그인 (세션을 열지 않아 폴더 신뢰 확인이 없음), 프로필 메뉴에서 다시 로그인 가능. 삭제했던 프로필 폴더는 "기존 폴더 등록"으로 다시 등록. 삭제하면 기본은 목록에서만 빠지고 설정 폴더는 남음. 삭제 확인 창에서 체크하면 폴더도 휴지통으로 옮김 (Default 는 삭제 불가)
 - **최근 세션**: 최근 7일 대화 기록 중 열려 있지 않은 것을 보여 주고, 눌러서 이어서 열 수 있다 (재부팅으로 사라진 터미널 세션 복구용)
+
+## 둘러보기
+
+### 입력이 필요한 세션을 바로 확인
+
+권한 요청처럼 내 답을 기다리는 세션은 목록에 주황색 "입력 필요" 와 요청 내용이 뜨고, 다른 앱을 보고 있으면 알림과 Dock 배지로 알려 준다. 작업 중인 세션은 초록색, 보지 않는 사이 끝난 세션은 "완료" 로 표시된다.
+
+<p align="center">
+  <img src="docs/images/permission.png" width="820" alt="권한 요청을 기다리는 세션이 목록에 입력 필요로 표시된 화면">
+</p>
+
+### Git 탭
+
+세션 화면 위의 Git 탭을 누르면 세션을 연 폴더 아래의 저장소가 트리로 보인다. 저장소마다 브랜치와 커밋하지 않은 변경 수가 붙고, 고르면 오른쪽에 그 저장소의 변경·브랜치·로그가 열린다.
+
+<p align="center">
+  <img src="docs/images/git-tab.png" width="820" alt="Git 탭: 왼쪽에 폴더 아래 저장소 트리, 오른쪽에 고른 저장소의 변경 파일과 diff">
+</p>
+
+### git 창
+
+세션을 연 폴더 밖의 저장소는 상태 막대의 브랜치 이름을 눌러 따로 git 창으로 연다. Git 탭과 같은 화면이다. 변경 파일을 트리로 보고 스테이지하거나, 브랜치 그래프로 이력을 살펴볼 수 있다.
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/git-changes.png" alt="git 창 변경 탭: 스테이지된 파일과 변경된 파일 트리, 오른쪽에 diff"></td>
+    <td width="50%"><img src="docs/images/git-log.png" alt="git 창 로그 탭: 브랜치와 병합이 색 선 그래프로 보이는 커밋 목록"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>변경: 폴더 > 파일 트리, 파일·폴더 단위 스테이지, diff</sub></td>
+    <td align="center"><sub>로그: 색 선 그래프, 로컬 / 현재 브랜치 / 전체 범위</sub></td>
+  </tr>
+</table>
+
+### 프로필
+
+계정·설정을 나눠 쓰는 프로필을 만들고, 로그인 상태를 한눈에 본다. 끌어서 순서를 바꾸고 연필 버튼으로 이름을 바꿀 수 있다.
+
+<p align="center">
+  <img src="docs/images/settings.png" width="460" alt="설정 창의 프로필 목록: 프로필별 설정 폴더와 로그인 상태">
+</p>
 
 ## 설치
 
@@ -79,6 +139,7 @@ xattr -dr com.apple.quarantine "/Applications/Claude Hub.app"
 | ⇧⌘R | 종료된 세션 다시 열기 |
 | ⇧⌘[ · ⇧⌘] | 이전 · 다음 세션 |
 | ⌘1 ~ ⌘9 | N 번째 세션 |
+| ⇧⌘G | 터미널 · Git 탭 전환 |
 | ⌘, | 설정 |
 
 ## 동작 방식
@@ -126,7 +187,10 @@ swift build              # 디버그 빌드
 UNIVERSAL=1 VERSION=1.2.3 ./build.sh   # 릴리즈와 같은 유니버설 빌드
 ./Scripts/make-icon.sh   # 아이콘 다시 만들기 (Scripts/make-icon.swift → Resources/AppIcon.icns)
 ./Scripts/make-dmg.sh "build/Claude Hub.app" build/ClaudeHub.dmg   # 배경·아이콘 배치를 넣은 DMG 만들기 (Finder 사용)
+./Scripts/demo/screenshots.sh   # README 스크린샷 다시 찍기 → docs/images
 ```
+
+README 스크린샷은 시연 인스턴스에서 찍는다. `Scripts/demo/setup.sh` 가 임시 홈에 데모 프로젝트·프로필·세션을 만들고, claude 대신 예시 대화를 그리는 `Scripts/demo/fake-claude.py` 로 앱을 띄운다. 실제 계정·대화·경로는 쓰지 않는다.
 
 DMG 배경(`Resources/dmg-background.tiff`)은 앱 안 `Contents/Resources` 에 넣어 서명한다. 다시 그리려면:
 
