@@ -12,6 +12,9 @@ enum Paths {
     /// 시험 인스턴스 (앱 데이터나 홈을 임시 폴더로 바꿔 실행). 시스템 전역에 흔적을 남기는 일은 하지 않는다
     static var isTest: Bool { env["CLAUDE_HUB_HOME"] != nil || simulatedHome != nil }
 
+    /// 시험 모드에서 macOS 알림을 띄우지 않음 (CLAUDE_HUB_QUIET=1, 시연 스크립트용)
+    static var quietNotifications: Bool { isTest && env["CLAUDE_HUB_QUIET"] == "1" }
+
     /// 사용자 홈 (시험 모드면 임시 홈)
     static var userHome: URL {
         if let sim = simulatedHome { return URL(fileURLWithPath: sim) }

@@ -70,6 +70,21 @@ private struct HubCommands: Commands {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        // 시험·시연 인스턴스는 실제 앱과 번들 ID 가 같아 macOS 가 저장하는 "다시 열 창" 상태를 같이 쓴다.
+        // 시험 중에 연 git 창이 실제 앱을 켤 때 되살아나지 않도록, 창 상태를 읽지도 남기지도 않는다
+        // (인자 영역은 저장되지 않아 실제 앱 설정은 그대로)
+        guard Paths.isTest else { return }
+        UserDefaults.standard.setVolatileDomain(
+            ["NSQuitAlwaysKeepsWindows": false, "ApplePersistenceIgnoreState": true],
+            forName: UserDefaults.argumentDomain)
+        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didChangeOcclusionStateNotification] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { note in
+                (note.object as? NSWindow)?.isRestorable = false
+            }
+        }
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         AppModel.shared.bootstrap()
     }

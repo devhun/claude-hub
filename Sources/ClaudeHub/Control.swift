@@ -62,6 +62,17 @@ enum Control {
             let list = NSApp.windows.filter { $0.isVisible && $0.title.contains(t) }
             list.forEach { $0.performClose(nil) }
             report("close \(list.count)")
+        case "resize":
+            // 제목에 title 이 들어간 창의 크기를 바꾼다 (README 스크린샷용). 실제 앱의 저장된 창 위치를 덮지 않게 자동 저장을 끈다
+            let t = info["title"] ?? ""
+            let w = Double(info["w"] ?? "") ?? 1280, h = Double(info["h"] ?? "") ?? 800
+            let list = NSApp.windows.filter { $0.isVisible && (t.isEmpty || $0.title.contains(t)) && $0.frame.width > 100 }
+            for win in list {
+                win.setFrameAutosaveName("")
+                let screen = win.screen?.visibleFrame ?? .zero
+                win.setFrame(NSRect(x: screen.minX + 40, y: screen.maxY - h - 40, width: w, height: h), display: true)
+            }
+            report("resize \(list.count)")
         case "filter":
             // 사이드바 프로필 탭 (id=all 이면 전체)
             model.profileFilter = info["id"] == "all" ? nil : info["id"]

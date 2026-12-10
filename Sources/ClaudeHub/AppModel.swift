@@ -1306,6 +1306,7 @@ func quitApp(force: Bool = false) {
 }
 
 func shortPath(_ path: String) -> String {
-    let home = FileManager.default.homeDirectoryForCurrentUser.path
+    // 시험 모드면 임시 홈을 ~ 로 줄인다
+    let home = Paths.userHome.path
     return path.hasPrefix(home) ? "~" + path.dropFirst(home.count) : path
 }

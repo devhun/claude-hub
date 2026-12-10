@@ -54,6 +54,8 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     }
 
     func post(title: String, subtitle: String?, body: String, tabId: String?) {
+        // 시연 인스턴스(README 스크린샷)에서는 진짜 알림을 띄우지 않는다
+        if Paths.quietNotifications { return }
         let content = UNMutableNotificationContent()
         content.title = title
         if let subtitle { content.subtitle = subtitle }
