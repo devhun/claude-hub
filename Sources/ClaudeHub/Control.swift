@@ -54,7 +54,8 @@ enum Control {
             report(scroll(title: info["title"] ?? "", to: info["to"] ?? "bottom"))
         case "quit":
             report("quit")
-            NSApp.terminate(nil)
+            // 메인 큐 블록 안에서 바로 끝내면 세션 종료를 기다리는 단계가 돌지 못해 멈춘다
+            quitApp()
         default:
             report("unknown \(info["cmd"] ?? "")")
         }

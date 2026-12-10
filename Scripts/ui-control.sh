@@ -15,3 +15,9 @@ DistributedNotificationCenter.default().postNotificationName(
 SWIFT
 for _ in $(seq 1 50); do [ -s "$LAST" ] && break; sleep 0.2; done
 cat "$LAST" 2>/dev/null || echo "응답 없음"
+# 종료 명령이면 프로세스가 실제로 끝났는지 확인한다 (Scripts/ui-test.sh 가 남긴 PID)
+if [[ " $* " == *" cmd=quit "* ]] && [ -f "$DATA/../pid" ]; then
+    PID="$(cat "$DATA/../pid")"
+    for _ in $(seq 1 50); do kill -0 "$PID" 2>/dev/null || break; sleep 0.2; done
+    kill -0 "$PID" 2>/dev/null && echo "종료 안 됨: PID $PID" || echo "종료됨: PID $PID"
+fi
