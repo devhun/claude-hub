@@ -101,8 +101,19 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
     @Published private(set) var installError: String?
     /// 앱 밖(iTerm 등)에서 실행 중인 세션
     @Published private(set) var external: [LiveSession] = []
-    /// 최근 대화 기록 중 열려 있지 않은 것
-    @Published private(set) var recent: [PastSession] = []
+    /// 지난 대화 기록 중 열려 있지 않은 것 (앱·다른 터미널에서 실행 중인 세션 제외, 새것부터)
+    @Published private(set) var past: [PastSession] = []
+    /// 지난 대화 기록을 처음 다 읽었는지 (그 전에는 사이드바 개수 자리에 스피너)
+    @Published private(set) var pastLoaded = false
+    /// 기록을 읽는 중이면 겹쳐 읽지 않고, 끝난 뒤 한 번 더 읽는다
+    private var pastScanning = false
+    private var pastScanAgain = false
+    /// 최근 세션: 지난 기록 중 최근 7일 이내
+    static let recentDays: Double = 7
+    var recent: [PastSession] {
+        let since = Date().addingTimeInterval(-Self.recentDays * 86400)
+        return past.filter { $0.modified > since }
+    }
     /// 앱 밖 세션의 대화 제목 (sessionId → 제목)
     @Published private(set) var externalTitles: [String: String] = [:]
     /// 창 아래에 잠깐 띄우는 안내
@@ -168,7 +179,10 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
     func profileId(of selection: String) -> String? {
         if let t = tabs.first(where: { $0.id == selection }) { return t.profileId }
         if let e = external.first(where: { Self.externalTag($0.sessionId) == selection }) { return e.profileId }
-        if let r = recent.first(where: { Self.recentTag($0.sessionId) == selection }) { return r.profileId }
+        if selection.hasPrefix("history:") {
+            let id = selection.split(separator: ":", maxSplits: 2).dropFirst(2).first.map(String.init) ?? ""
+            return profiles.contains { $0.id == id } ? id : nil
+        }
         if selection.hasPrefix("profile:") {
             let id = selection.dropFirst("profile:".count).split(separator: "#").first.map(String.init) ?? ""
             return profiles.contains { $0.id == id } ? id : nil
@@ -210,10 +224,25 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
     }
     func external(for profileId: String) -> [LiveSession] { external.filter { $0.profileId == profileId } }
 
+    /// 사이드바 "최근 세션"·"전체 세션" 줄 선택 표식 ("history:recent:<프로필 id>" / "history:all:<프로필 id>")
+    nonisolated static func historyTag(all: Bool, _ profileId: String) -> String {
+        "history:" + (all ? "all" : "recent") + ":" + profileId
+    }
+    /// 최근 / 전체 세션 화면을 보고 있으면 그 종류와 프로필
+    var selectedHistory: (all: Bool, profile: Profile)? {
+        guard let s = selectedId, s.hasPrefix("history:") else { return nil }
+        let parts = s.split(separator: ":", maxSplits: 2).map(String.init)
+        guard parts.count == 3, let p = profiles.first(where: { $0.id == parts[2] }) else { return nil }
+        return (parts[1] == "all", p)
+    }
+    /// 프로필의 지난 세션 (all 이 아니면 최근 7일만)
+    func pastSessions(all: Bool, profileId: String) -> [PastSession] {
+        (all ? past : recent).filter { $0.profileId == profileId }
+    }
+
     // MARK: 프로필별로 거른 목록
     var visibleTabs: [SessionTab] { tabs.filter { profileFilter == nil || $0.profileId == profileFilter } }
     var visibleExternal: [LiveSession] { external.filter { profileFilter == nil || $0.profileId == profileFilter } }
-    var visibleRecent: [PastSession] { recent.filter { profileFilter == nil || $0.profileId == profileFilter } }
     /// 새 세션을 만들 프로필: 특정 프로필을 보고 있으면 그 프로필, 전체 보기면 Default
     var targetProfile: Profile { profile(profileFilter ?? Profile.defaultId) }
     /// 툴바 프로필 선택상자에서 고른 프로필. ＋·⌘T 로 만드는 새 세션은 이 프로필로 연다 (기본 Default)
@@ -224,9 +253,7 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
 
     func profile(_ id: String) -> Profile { profiles.first { $0.id == id } ?? profiles[0] }
     var selectedExternal: LiveSession? { external.first { Self.externalTag($0.sessionId) == selectedId } }
-    var selectedRecent: PastSession? { recent.first { Self.recentTag($0.sessionId) == selectedId } }
     nonisolated static func externalTag(_ sid: String) -> String { "ext:" + sid }
-    nonisolated static func recentTag(_ sid: String) -> String { "past:" + sid }
     var waitingCount: Int { tabs.filter { $0.running && $0.activity == .waiting }.count }
     /// 독 배지 숫자: 권한 요청 등으로 멈춘 세션 + 보지 않는 사이 작업을 마치고 입력을 기다리는 세션
     var attentionCount: Int { tabs.filter { $0.running && ($0.activity == .waiting || $0.unread) }.count }
@@ -681,7 +708,7 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
         ProfileStore.save(profiles)
         if profileFilter == profile.id { profileFilter = nil }
         external.removeAll { $0.profileId == profile.id }
-        recent.removeAll { $0.profileId == profile.id }
+        past.removeAll { $0.profileId == profile.id }
         if trashFolder {
             // 세션이 다 끝난 뒤에 옮긴다 (끝나는 중에 폴더에 다시 쓰지 않도록)
             trashWhenStopped(folder, sessions: running, name: profile.name, deadline: Date().addingTimeInterval(3))
@@ -798,7 +825,7 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
         tabs.append(tab)
         addRecent(cwd, profileId: profileId)
         start(tab)
-        recent.removeAll { $0.sessionId == sessionId }
+        past.removeAll { $0.sessionId == sessionId }
         selectedId = tab.id
         save()
     }
@@ -1149,9 +1176,11 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
         }
     }
 
-    /// 최근 대화 기록 목록 (파일을 읽으므로 백그라운드에서)
+    /// 지난 대화 기록 목록 (파일을 읽으므로 백그라운드에서. 한 번 읽은 파일은 바뀌지 않았으면 다시 읽지 않는다)
     func refreshRecent() {
         guard ready else { return }
+        guard !pastScanning else { pastScanAgain = true; return }
+        pastScanning = true
         lastRecentScan = Date()
         let exclude = Set(tabs.map(\.sessionId)).union(external.map(\.sessionId)).union(adopting)
         let ext = external.map { ($0.sessionId, profile($0.profileId).projectsDir) }
@@ -1159,17 +1188,22 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
         DispatchQueue.global(qos: .utility).async {
             var list: [PastSession] = []
             for (pid, root) in roots {
-                list += History.recent(in: root, excluding: exclude).map { var p = $0; p.profileId = pid; return p }
+                list += History.all(in: root, excluding: exclude).map { var p = $0; p.profileId = pid; return p }
             }
             list.sort { $0.modified > $1.modified }
-            list = Array(list.prefix(40))
             var titles: [String: String] = [:]
             for (sid, root) in ext { titles[sid] = History.title(sessionId: sid, in: root) }
             DispatchQueue.main.async {
                 if titles != self.externalTitles { self.externalTitles = titles }
                 let mine = Set(self.tabs.map(\.sessionId)).union(self.external.map(\.sessionId))
                 let filtered = list.filter { !mine.contains($0.sessionId) }
-                if filtered != self.recent { self.recent = filtered }
+                if filtered != self.past { self.past = filtered }
+                if !self.pastLoaded { self.pastLoaded = true }
+                self.pastScanning = false
+                if self.pastScanAgain {
+                    self.pastScanAgain = false
+                    self.refreshRecent()
+                }
             }
         }
     }

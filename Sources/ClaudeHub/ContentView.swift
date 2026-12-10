@@ -23,8 +23,8 @@ struct ContentView: View {
                 SessionDetail(tab: tab)
             } else if let ext = model.selectedExternal {
                 ExternalDetail(session: ext)
-            } else if let past = model.selectedRecent {
-                RecentDetail(past: past)
+            } else if let h = model.selectedHistory {
+                HistoryView(all: h.all, profileId: h.profile.id).id(model.selectedId)
             } else if let p = model.selectedProfilePage {
                 EmptyState(profile: p)
             } else {
@@ -47,7 +47,7 @@ struct ContentView: View {
         }
         .navigationTitle(model.selected?.displayName
             ?? model.selectedExternal.map(model.name)
-            ?? model.selectedRecent?.displayName
+            ?? model.selectedHistory.map { ($0.all ? "전체 세션" : "최근 세션") + (model.profiles.count > 1 ? " · " + $0.profile.name : "") }
             ?? model.selectedProfilePage?.name
             ?? "Claude Hub")
     }
@@ -115,8 +115,6 @@ private struct Sidebar: View {
     @EnvironmentObject var model: AppModel
     /// 트리에서 접힌 그룹 (프로필·다른 터미널은 기본 펼침)
     @State private var collapsed: Set<String> = []
-    /// 트리에서 펼친 최근 세션 그룹 (기본 접힘)
-    @State private var openRecent: Set<String> = []
 
     /// 전체 보기이고 프로필이 2개 이상이면 프로필별 트리로 보여 준다
     private var tree: Bool { model.profileFilter == nil && model.profiles.count > 1 }
@@ -189,10 +187,12 @@ private struct Sidebar: View {
                 }
             }
         }
-        if !model.visibleRecent.isEmpty {
-            Section("최근 세션") {
-                ForEach(model.visibleRecent) { recentRow($0) }
-            }
+        let pid = model.targetProfile.id
+        let recent = model.pastSessions(all: false, profileId: pid).count
+        let all = model.pastSessions(all: true, profileId: pid).count
+        Section("지난 세션") {
+            historyRow(all: false, profileId: pid, count: recent)
+            historyRow(all: true, profileId: pid, count: all)
         }
     }
 
@@ -205,7 +205,7 @@ private struct Sidebar: View {
         case group(profileId: String, kind: String, count: Int)
         case tab(SessionTab)
         case ext(LiveSession)
-        case past(PastSession)
+        case history(profileId: String, all: Bool, count: Int)
 
         var id: String { tag }
         var tag: String {
@@ -214,7 +214,7 @@ private struct Sidebar: View {
             case .group(let pid, let kind, _): return AppModel.profileTag(pid, kind)
             case .tab(let t): return t.id
             case .ext(let s): return AppModel.externalTag(s.sessionId)
-            case .past(let p): return AppModel.recentTag(p.sessionId)
+            case .history(let pid, let all, _): return AppModel.historyTag(all: all, pid)
             }
         }
         var isTab: Bool { if case .tab = self { return true } else { return false } }
@@ -223,8 +223,8 @@ private struct Sidebar: View {
         var level: Int {
             switch self {
             case .profile: return 0
-            case .group, .tab: return 1
-            case .ext, .past: return 2
+            case .group, .tab, .history: return 1
+            case .ext: return 2
             }
         }
     }
@@ -234,7 +234,8 @@ private struct Sidebar: View {
         for p in model.profiles {
             let tabs = model.tabs.filter { $0.profileId == p.id }
             let ext = model.external.filter { $0.profileId == p.id }
-            let recent = model.recent.filter { $0.profileId == p.id }
+            let recent = model.pastSessions(all: false, profileId: p.id).count
+            let all = model.pastSessions(all: true, profileId: p.id).count
             nodes.append(.profile(p, running: tabs.filter(\.running).count))
             guard isOpen("p:" + p.id, default: true) else { continue }
             nodes += tabs.map { .tab($0) }
@@ -242,10 +243,8 @@ private struct Sidebar: View {
                 nodes.append(.group(profileId: p.id, kind: "ext", count: ext.count))
                 if isOpen("ext:" + p.id, default: true) { nodes += ext.map { .ext($0) } }
             }
-            if !recent.isEmpty {
-                nodes.append(.group(profileId: p.id, kind: "past", count: recent.count))
-                if isOpen("past:" + p.id, default: false) { nodes += recent.map { .past($0) } }
-            }
+            nodes.append(.history(profileId: p.id, all: false, count: recent))
+            nodes.append(.history(profileId: p.id, all: true, count: all))
         }
         return nodes
     }
@@ -292,8 +291,7 @@ private struct Sidebar: View {
             let ext = kind == "ext"
             HStack(spacing: 4) {
                 chevron(kind + ":" + pid, default: ext)
-                Label(ext ? "다른 터미널에서 실행 중" : "최근 세션",
-                      systemImage: ext ? "terminal" : "clock.arrow.circlepath")
+                Label("다른 터미널에서 실행 중", systemImage: "terminal")
                     .foregroundStyle(.secondary)
                 Spacer()
                 Text("\(count)").font(.caption).foregroundStyle(.secondary)
@@ -306,8 +304,8 @@ private struct Sidebar: View {
             tabRow(t).padding(.leading, indent + 18)
         case .ext(let s):
             externalRow(s).padding(.leading, indent + 18)
-        case .past(let p):
-            recentRow(p).padding(.leading, indent + 18)
+        case .history(let pid, let all, let count):
+            historyRow(all: all, profileId: pid, count: count).padding(.leading, indent + 18)
         }
     }
 
@@ -328,14 +326,14 @@ private struct Sidebar: View {
     }
 
     private func isOpen(_ key: String, default isOpenByDefault: Bool) -> Bool {
-        isOpenByDefault ? !collapsed.contains(key) : openRecent.contains(key)
+        isOpenByDefault ? !collapsed.contains(key) : collapsed.contains("open:" + key)
     }
 
     private func setOpen(_ key: String, _ value: Bool, default isOpenByDefault: Bool) {
         if isOpenByDefault {
             if value { collapsed.remove(key) } else { collapsed.insert(key) }
         } else {
-            if value { openRecent.insert(key) } else { openRecent.remove(key) }
+            if value { collapsed.insert("open:" + key) } else { collapsed.remove("open:" + key) }
         }
     }
 
@@ -363,14 +361,26 @@ private struct Sidebar: View {
             }
     }
 
-    private func recentRow(_ p: PastSession) -> some View {
-        RecentRow(past: p)
-            .tag(AppModel.recentTag(p.sessionId))
-            .contextMenu {
-                Button("이어서 열기") { model.resume(p) }
-                Button("Finder 에서 폴더 열기") { openInFinder(p.cwd) }
-                Button("세션 ID 복사") { copy(p.sessionId) }
+    /// "최근 세션 (N)" / "전체 세션 (N)" 줄. 누르면 오른쪽에 목록과 대화 내용
+    private func historyRow(all: Bool, profileId: String, count: Int) -> some View {
+        Label {
+            HStack {
+                Text(all ? "전체 세션" : "최근 세션")
+                Spacer()
+                // 처음 기록을 다 읽기 전에는 개수 대신 스피너
+                if model.pastLoaded {
+                    Text("\(count)").font(.caption).foregroundStyle(.secondary)
+                } else {
+                    ProgressView().controlSize(.mini)
+                }
             }
+        } icon: {
+            Image(systemName: all ? "tray.full" : "clock.arrow.circlepath")
+        }
+        .padding(.vertical, 2)
+        .tag(AppModel.historyTag(all: all, profileId))
+        .hint(all ? "이 Mac 의 지난 대화 전체 (열려 있는 세션 제외)"
+                  : "최근 \(Int(AppModel.recentDays))일 안에 쓴 지난 대화 (열려 있는 세션 제외)")
     }
 }
 
@@ -610,7 +620,7 @@ func openInFinder(_ path: String) {
     }
 }
 
-private func copy(_ text: String) {
+func copy(_ text: String) {
     NSPasteboard.general.clearContents()
     NSPasteboard.general.setString(text, forType: .string)
 }
@@ -637,24 +647,6 @@ private struct ExternalRow: View {
             if session.status == "busy" {
                 Text("작업 중").font(.caption2).foregroundStyle(.green)
             }
-        }
-        .padding(.vertical, 2)
-    }
-}
-
-private struct RecentRow: View {
-    let past: PastSession
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: "clock.arrow.circlepath").font(.caption).foregroundStyle(.secondary).padding(.top, 2)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(past.displayName).lineLimit(1)
-                Text(shortPath(past.cwd)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            }
-            Spacer(minLength: 0)
-            Text(past.modified, format: .relative(presentation: .numeric))
-                .font(.caption2).foregroundStyle(.secondary)
         }
         .padding(.vertical, 2)
     }
@@ -710,25 +702,6 @@ private struct ExternalDetail: View {
             if model.visibleExternal.count > 1 {
                 Button("모두 가져오기 (\(model.visibleExternal.count))") { model.adopt(model.visibleExternal) }
             }
-        }
-    }
-}
-
-private struct RecentDetail: View {
-    @EnvironmentObject var model: AppModel
-    let past: PastSession
-
-    var body: some View {
-        InfoCard(
-            icon: "clock.arrow.circlepath", title: past.displayName,
-            lines: [
-                ("폴더", shortPath(past.cwd)),
-                ("마지막 사용", past.modified.formatted(date: .abbreviated, time: .shortened)),
-                ("세션 ID", past.sessionId),
-            ],
-            note: "지금은 실행 중이 아닌 대화예요. 열면 claude --resume 으로 이어서 시작합니다."
-        ) {
-            Button("이어서 열기") { model.resume(past) }.keyboardShortcut(.defaultAction)
         }
     }
 }
