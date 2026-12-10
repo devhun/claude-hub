@@ -23,8 +23,10 @@ jobs:
           ZIP="dist/ClaudeHub-${GITHUB_REF_NAME}-macos-universal.zip"
           # ditto 로 압축해야 번들 구조와 서명이 보존됨
           ditto -c -k --sequesterRsrc --keepParent "build/Claude Hub.app" "$ZIP"
+          # 드래그&드롭 설치용 DMG (업데이트 확인은 계속 zip 을 쓴다)
+          Scripts/make-dmg.sh "build/Claude Hub.app" "dist/ClaudeHub-${GITHUB_REF_NAME}-macos-universal.dmg"
           cd dist
-          shasum -a 256 ClaudeHub-*.zip > checksums.txt
+          shasum -a 256 ClaudeHub-*.zip ClaudeHub-*.dmg > checksums.txt
           cat checksums.txt
 
       - name: Create Release
@@ -33,4 +35,5 @@ jobs:
           generate_release_notes: true
           files: |
             dist/ClaudeHub-*.zip
+            dist/ClaudeHub-*.dmg
             dist/checksums.txt

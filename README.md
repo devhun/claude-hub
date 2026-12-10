@@ -24,7 +24,11 @@ Claude Code 세션 여러 개를 한 창에서 관리하는 macOS 앱.
 
 ## 설치
 
-[Releases](https://github.com/devhun/claude-hub/releases/latest) 에서 `ClaudeHub-<버전>-macos-universal.zip` 을 받아 풀고 `Claude Hub.app` 을 `/Applications` 로 옮긴다.
+[Releases](https://github.com/devhun/claude-hub/releases/latest) 에서 둘 중 하나를 받는다.
+
+- `ClaudeHub-<버전>-macos-universal.dmg` : 열어서 `Claude Hub` 를 옆의 `Applications` 폴더로 끌어다 놓는다
+- `ClaudeHub-<버전>-macos-universal.zip` : 풀고 `Claude Hub.app` 을 `/Applications` 로 옮긴다
+
 ad-hoc 서명이라 처음 열 때 Gatekeeper 가 막으면 아래 명령으로 격리 속성을 지운다.
 
 ```bash
@@ -117,7 +121,7 @@ UNIVERSAL=1 VERSION=1.2.3 ./build.sh   # 릴리즈와 같은 유니버설 빌드
 
 ## 릴리즈
 
-`v*` 태그를 푸시하면 GitHub Actions(macOS 러너)가 유니버설로 빌드해 Release 에 zip 과 `checksums.txt` 를 올린다.
+`v*` 태그를 푸시하면 GitHub Actions(macOS 러너)가 유니버설로 빌드해 Release 에 zip·dmg 와 `checksums.txt` 를 올린다. 앱의 업데이트 확인은 zip 을 쓴다.
 앱 버전은 태그에서 가져온다 (`v1.2.0` → `1.2.0`).
 
 ```bash
