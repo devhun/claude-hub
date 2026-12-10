@@ -13,8 +13,19 @@ Claude Code 세션 여러 개를 한 창에서 관리하는 macOS 앱.
   - 재부팅 때도 같은 흐름 (로그인 시 실행을 켜 두면 부팅 후 자동으로 열림)
   - 새 세션을 Remote Control 을 켠 채로 시작하는 옵션 (툴바의 안테나 버튼 또는 설정)
   - Remote Control(`/rc`)이 켜져 있던 세션은 `--remote-control` 을 붙여 다시 열어 원격 연결도 이어짐
-- **macOS 알림**: 작업 완료·실패, 권한 요청 등 입력이 필요할 때 (보고 있는 세션은 제외). 알림을 누르면 그 세션으로 이동
-- **Dock 배지**: 입력을 기다리는 세션 수
+- **macOS 알림**: 작업 완료·실패, 권한 요청 등 입력이 필요할 때 (보고 있는 세션은 제외). 알림을 누르면 그 세션으로 이동 (다른 프로필 탭이면 전환, 앱이 꺼져 있었으면 복원 뒤 이동)
+  - 제목: 종류와 세션 이름 (`✅ 작업 완료` · `❌ 작업 실패` · `✋ 입력 필요`)
+  - 부제목: 마지막으로 보낸 요청 (`💬`)
+  - 본문: Claude 답변 앞부분 (`🤖`), 권한 요청이면 도구 이름 (`🔐`), 답변이 없으면 작업 폴더 (`📁`)
+- **Dock 배지**: 입력을 기다리는 세션과, 보지 않는 사이 작업을 마친 세션 수. 마친 세션은 사이드바에 "완료" 로 표시되고 열거나 다시 입력하면 지워진다
+- **사용량**: 사이드바에 프로필별 5시간·1주일 사용량과 리셋까지 남은 시간 (설정에서 사용한 양 / 남은 양 선택)
+- **상태 막대**: 터미널 아래에 작업 폴더·git 상태·모델·컨텍스트·비용·시간·변경 줄 수·버전
+- **git 창**: 상태 막대의 브랜치를 누르면 그 폴더의 git 창을 연다
+  - 변경: 스테이지됨·변경됨·추적 안 함을 폴더 > 파일 트리로 보여 주고, 파일·폴더 단위로 스테이지·취소. 파일을 누르면 diff
+  - 브랜치: 로컬·원격 목록. 누르면 로그에서 그 커밋으로 이동
+  - 로그: 색 선 그래프. 범위는 로컬 / 현재 브랜치 / 전체(기본) 중 선택하고, 현재 브랜치를 맨 왼쪽 열에 고정
+  - 커밋·푸시 등 스테이지 외의 작업은 하지 않는다
+- **종료 확인**: 작업 중이거나 입력을 기다리는 세션이 있으면 끄기 전에 끝나면 종료 / 지금 종료 / 취소를 묻는다. 재시동·로그아웃 때도 같다
 - **다른 터미널 세션 가져오기**: iTerm 등에서 실행 중인 세션을 목록에 보여 주고, 가져오면 그 터미널의 Claude 를 종료한 뒤 같은 대화를 앱에서 이어서 연다
 - **프로필**: 계정·설정을 나눠 쓰는 프로필. Default 는 `~/.claude`, 추가 프로필은 `~/.claude-profiles/<이름>` 을 `CLAUDE_CONFIG_DIR` 로 넘겨 실행
   - 사이드바 위 탭으로 전체 / 프로필별 세션 목록 보기
@@ -39,7 +50,10 @@ xattr -dr com.apple.quarantine "/Applications/Claude Hub.app"
 
 ```bash
 ./build.sh --install   # 빌드 → /Applications/Claude Hub.app 설치 → 실행 (버전 0.0.0-dev)
+./build.sh --install --rebuild   # build/ 의 앱이 최신이어도 다시 빌드
 ```
+
+`--install` 은 `build/Claude Hub.app` 이 소스·리소스·빌드 설정보다 새로우면 빌드를 건너뛰고 설치만 한다. 서명이 깨졌거나 `VERSION`·`UNIVERSAL` 을 지정하면 항상 빌드한다.
 
 처음 실행하면 알림 권한을 묻는다. Claude Code(`claude`)가 없으면 공식 설치 명령(`curl -fsSL https://claude.ai/install.sh | bash`)으로 설치할지 묻고, 거절하면 앱을 종료한다.
 
@@ -81,6 +95,8 @@ xattr -dr com.apple.quarantine "/Applications/Claude Hub.app"
 - 앱 위치가 바뀌면 다음 실행 때 경로를 맞춘다
 - 제거: 설정(⌘,) → **훅 제거하고 종료**
 
+사용량·상태 막대 정보는 상태줄(`statusLine`)에서 받는다. 앱이 기존 상태줄 명령을 감싸 정보를 받은 뒤 원래 명령을 그대로 실행하므로 쓰던 상태줄은 그대로 보인다. 앱이 없으면 원래 명령만 실행하고, 훅을 제거하면 원래 설정으로 되돌린다. 사용량은 사용량 API 도 10분 간격으로 함께 조회한다.
+
 훅은 앱 실행 파일을 `--claude-hub-hook` 인자로 실행한다. 이때는 창 없이 이벤트를 등록부에 기록하고 실행 중인 앱에 알린 뒤 바로 끝난다 (약 70ms). 앱 밖(다른 터미널)에서 연 세션도 기록되지만, 화면에는 앱 안의 세션만 보인다.
 
 ### 데이터
@@ -107,6 +123,14 @@ swift build              # 디버그 빌드
 ./build.sh               # build/Claude Hub.app 만 생성
 UNIVERSAL=1 VERSION=1.2.3 ./build.sh   # 릴리즈와 같은 유니버설 빌드
 ./Scripts/make-icon.sh   # 아이콘 다시 만들기 (Scripts/make-icon.swift → Resources/AppIcon.icns)
+./Scripts/make-dmg.sh "build/Claude Hub.app" build/ClaudeHub.dmg   # 배경·아이콘 배치를 넣은 DMG 만들기 (Finder 사용)
+```
+
+DMG 배경(`Resources/dmg-background.tiff`)은 앱 안 `Contents/Resources` 에 넣어 서명한다. 다시 그리려면:
+
+```bash
+swift Scripts/dmg-background.swift /tmp/bg
+tiffutil -cathidpicheck /tmp/bg/bg.png /tmp/bg/bg@2x.png -out Resources/dmg-background.tiff
 ```
 
 테스트할 때 실제 파일 대신 쓸 경로:
