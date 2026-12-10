@@ -129,11 +129,13 @@ private struct Sidebar: View {
         .safeAreaInset(edge: .top) {
             VStack(spacing: 0) {
                 ProfileBar()
-                // 프로필 하나를 볼 때는 그 프로필 계정을 위에 둔다 (트리에서는 프로필 줄마다)
+                // 프로필 하나를 볼 때는 그 프로필 사용량을 위에 둔다 (트리에서는 프로필 줄마다)
                 if !tree {
-                    AccountText(status: model.authStatus[model.targetProfile.id])
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 14).padding(.bottom, 6)
+                    VStack(alignment: .leading, spacing: 4) {
+                        AccountText(status: model.authStatus[model.targetProfile.id])
+                        UsageView(profile: model.targetProfile)
+                    }
+                    .padding(.horizontal, 14).padding(.bottom, 6)
                 }
             }
         }
@@ -229,13 +231,16 @@ private struct Sidebar: View {
         let indent = CGFloat(node.level) * 14
         switch node {
         case .profile(let p, let running):
-            HStack(spacing: 4) {
-                chevron("p:" + p.id, default: true)
-                Label(p.name, systemImage: p.isDefault ? "person.crop.circle" : "person.crop.circle.badge.plus")
-                    .font(.headline)
-                AccountText(status: model.authStatus[p.id])
-                Spacer()
-                if running > 0 { Text("\(running)").font(.caption).foregroundStyle(.secondary) }
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 4) {
+                    chevron("p:" + p.id, default: true)
+                    Label(p.name, systemImage: p.isDefault ? "person.crop.circle" : "person.crop.circle.badge.plus")
+                        .font(.headline)
+                    AccountText(status: model.authStatus[p.id])
+                    Spacer()
+                    if running > 0 { Text("\(running)").font(.caption).foregroundStyle(.secondary) }
+                }
+                UsageView(profile: p).padding(.leading, 18)
             }
             .padding(.vertical, 2)
             .contextMenu {
@@ -400,6 +405,68 @@ private struct AccountText: View {
                 Text("로그인 안 됨").font(.caption).foregroundStyle(.orange)
             }
         }
+    }
+}
+
+/// 프로필(계정)의 5시간·1주일 사용량 막대
+private struct UsageView: View {
+    @EnvironmentObject var model: AppModel
+    let profile: Profile
+    private var usage: Usage? { model.usage[profile.id] }
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 60)) { ctx in
+            if let usage, usage.fiveHour != nil || usage.sevenDay != nil {
+                VStack(alignment: .leading, spacing: 3) {
+                    if let w = usage.fiveHour { row("5시간", w, now: ctx.date) }
+                    if let w = usage.sevenDay { row("1주일", w, now: ctx.date) }
+                }
+                .hint("마지막 갱신: " + usage.updatedAt.formatted(date: .abbreviated, time: .shortened)
+                      + "\n세션이 응답할 때와 10분마다 갱신돼요")
+            } else {
+                Text("사용량 정보 없음")
+                    .font(.caption2).foregroundStyle(.tertiary)
+            }
+        }
+    }
+
+    private func row(_ title: String, _ w: Usage.Window, now: Date) -> some View {
+        // 리셋 시각이 지났으면 새 구간이 시작된 것
+        let reset = w.resetsAt <= now
+        let used = reset ? 0 : min(max(w.usedPercent, 0), 100)
+        let remaining = model.usageShowsRemaining
+        // 남은 양 모드면 막대·숫자 모두 남은 비율. 색은 어느 쪽이든 사용한 비율 기준
+        let pct = remaining ? 100 - used : used
+        return HStack(spacing: 6) {
+            Text(title).frame(width: 32, alignment: .leading)
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(SwiftUI.Color.secondary.opacity(0.2))
+                    Capsule().fill(color(used)).frame(width: geo.size.width * pct / 100)
+                }
+            }
+            .frame(height: 5)
+            Text((remaining ? "남음 " : "") + "\(Int(pct.rounded()))%")
+                .monospacedDigit().frame(width: remaining ? 58 : 32, alignment: .trailing)
+            Text(reset ? "리셋됨" : Self.remaining(until: w.resetsAt, now: now))
+                .foregroundStyle(.secondary)
+                .frame(width: 62, alignment: .trailing)
+        }
+        .font(.caption2)
+        .lineLimit(1)
+    }
+
+    private func color(_ pct: Double) -> SwiftUI.Color {
+        pct >= 90 ? .red : pct >= 70 ? .orange : .accentColor
+    }
+
+    /// 리셋까지 남은 시간: "45분", "3시간 20분", "2일 5시간"
+    static func remaining(until date: Date, now: Date) -> String {
+        let m = max(Int(date.timeIntervalSince(now) / 60), 0)
+        if m < 60 { return "\(m)분 후" }
+        let h = m / 60
+        if h < 24 { return m % 60 == 0 ? "\(h)시간 후" : "\(h)시간 \(m % 60)분" }
+        return "\(h / 24)일 \(h % 24)시간"
     }
 }
 
@@ -613,17 +680,141 @@ private struct SessionDetail: View {
     @ObservedObject var tab: SessionTab
 
     var body: some View {
-        TerminalHost(terminal: tab.terminal)
-            // 글자가 창·사이드바 가장자리에 붙지 않도록 터미널 둘레에 여백을 둔다
-            .padding(.leading, 12)
-            .padding(.trailing, 4)
-            .padding(.vertical, 8)
-            .background(SwiftUI.Color(nsColor: Theme.background))
-            .overlay(alignment: .bottom) {
-                if !tab.running {
-                    EndedBanner(tab: tab)
+        VStack(spacing: 0) {
+            TerminalHost(terminal: tab.terminal)
+                // 글자가 창·사이드바 가장자리에 붙지 않도록 터미널 둘레에 여백을 둔다
+                .padding(.leading, 12)
+                .padding(.trailing, 4)
+                .padding(.vertical, 8)
+                .background(SwiftUI.Color(nsColor: Theme.background))
+                .overlay(alignment: .bottom) {
+                    if !tab.running {
+                        EndedBanner(tab: tab)
+                    }
                 }
+            Divider()
+            let status = model.sessionStatus[tab.sessionId]
+            let dir = status?.currentDir ?? tab.cwd
+            SessionStatusBar(status: status, dir: dir, git: model.gitInfo[dir])
+                .onTapGesture { model.refreshGit(dir: dir, force: true) }
+        }
+        // 탭을 바꿔도 같은 뷰가 재사용되므로 onAppear 대신 탭·세션이 바뀔 때마다 다시 읽는다
+        .task(id: tab.id + tab.sessionId) { model.loadStatus(sessionId: tab.sessionId) }
+    }
+}
+
+/// 터미널 아래 상태 막대: 모델·컨텍스트·비용 등. 항목마다 마우스를 올리면 뜻을 알려 준다
+private struct SessionStatusBar: View {
+    let status: SessionStatus?
+    let dir: String
+    let git: GitInfo?
+
+    var body: some View {
+        HStack(spacing: 16) {
+            Label(shortPath(dir), systemImage: "folder")
+                .labelStyle(StatusLabelStyle())
+                .truncationMode(.middle)
+                .hint("지금 작업 폴더: \(dir)\n(세션을 연 폴더는 왼쪽 목록에 있어요)")
+                .layoutPriority(-1)
+            if let g = git {
+                HStack(spacing: 6) {
+                    Label(g.branch, systemImage: "arrow.triangle.branch").labelStyle(StatusLabelStyle())
+                    if g.changed > 0 { Text("●\(g.changed)").foregroundStyle(.orange) }
+                    if g.ahead > 0 { Text("↑\(g.ahead)").foregroundStyle(.secondary) }
+                    if g.behind > 0 { Text("↓\(g.behind)").foregroundStyle(.secondary) }
+                }
+                .hint("git 브랜치\n● 커밋하지 않은 변경 파일 수 · ↑ 원격보다 앞선 커밋 · ↓ 원격에 있고 아직 받지 않은 커밋\n(누르면 새로 읽어요)")
             }
+            if let s = status {
+                if let m = s.model {
+                    item("cpu", m, help: "이 세션이 쓰는 모델")
+                }
+                if let pct = s.contextPercent {
+                    HStack(spacing: 5) {
+                        Image(systemName: "brain")
+                        bar(pct)
+                        Text("\(Int(pct.rounded()))%")
+                        if let used = s.contextTokens, let size = s.contextSize {
+                            Text("\(Self.tokens(used)) / \(Self.tokens(size))").foregroundStyle(.secondary)
+                        }
+                    }
+                    .hint("컨텍스트: 지금 대화(지시·파일·도구 결과 포함)가 모델이 한 번에 기억할 수 있는 양을 얼마나 채웠는지.\n가득 차면 Claude 가 지난 대화를 요약(compact)해서 이어 가요. 높을수록 응답이 느려지고 앞 내용을 잊기 쉬워요.")
+                }
+                if let cost = s.costUSD {
+                    item("dollarsign.circle", String(format: "$%.2f", cost),
+                         help: "이 세션을 API 요금으로 환산한 금액.\nPro·Max 구독이면 실제로 청구되지 않고 얼마나 썼는지 가늠하는 참고값이에요.")
+                }
+                if let d = s.durationMs {
+                    let api = s.apiDurationMs.map { " · 응답 " + Self.duration($0) } ?? ""
+                    item("clock", Self.duration(d) + api,
+                         help: "세션을 연 뒤 지난 시간 · 그중 Claude 가 실제로 응답을 만드는 데 쓴 시간")
+                }
+                if let a = s.linesAdded, let r = s.linesRemoved, a + r > 0 {
+                    HStack(spacing: 4) {
+                        Text("+\(a)").foregroundStyle(.green)
+                        Text("−\(r)").foregroundStyle(.red)
+                    }
+                    .hint("이 세션에서 Claude 가 파일에 더하고 지운 줄 수")
+                }
+                Spacer(minLength: 0)
+                if let st = s.outputStyle, st != "default" {
+                    item("text.bubble", st, help: "출력 스타일 (/output-style)")
+                }
+                if let v = s.version {
+                    Text("v" + v).foregroundStyle(.secondary).hint("Claude Code 버전")
+                }
+            } else {
+                Text("모델·컨텍스트는 Claude 가 첫 응답을 하면 표시돼요")
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+            }
+        }
+        .font(.callout)
+        .monospacedDigit()
+        .lineLimit(1)
+        .padding(.horizontal, 14)
+        .frame(height: 34)
+        .background(.bar)
+    }
+
+    private func item(_ icon: String, _ text: String, help: String) -> some View {
+        Label(text, systemImage: icon).labelStyle(StatusLabelStyle()).hint(help)
+    }
+
+    private func bar(_ pct: Double) -> some View {
+        let p = min(max(pct, 0), 100)
+        return ZStack(alignment: .leading) {
+            Capsule().fill(SwiftUI.Color.secondary.opacity(0.25))
+            Capsule().fill(p >= 80 ? SwiftUI.Color.red : p >= 60 ? .orange : .accentColor)
+                .frame(width: 60 * p / 100)
+        }
+        .frame(width: 60, height: 6)
+    }
+
+    /// 120000 → "120K", 1000000 → "1M"
+    static func tokens(_ n: Int) -> String {
+        if n >= 1_000_000 {
+            let v = Double(n) / 1_000_000
+            return v == v.rounded() ? "\(Int(v))M" : String(format: "%.1fM", v)
+        }
+        if n >= 1000 { return "\(n / 1000)K" }
+        return "\(n)"
+    }
+
+    static func duration(_ ms: Double) -> String {
+        let m = Int(ms / 60000)
+        if m < 1 { return "1분 미만" }
+        if m < 60 { return "\(m)분" }
+        return m % 60 == 0 ? "\(m / 60)시간" : "\(m / 60)시간 \(m % 60)분"
+    }
+}
+
+private struct StatusLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 4) {
+            configuration.icon.foregroundStyle(.secondary)
+            configuration.title
+        }
     }
 }
 
@@ -831,6 +1022,15 @@ struct SettingsView: View {
             Section("새 세션") {
                 Toggle("Remote Control 켜고 시작", isOn: $model.remoteForNew)
                 Text("켜 두면 새 세션을 claude --remote-control 로 시작해 폰·웹에서 바로 이어 쓸 수 있어요. 툴바의 안테나 버튼으로도 바꿀 수 있어요.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("사용량") {
+                Picker("5시간·1주일 표시", selection: $model.usageShowsRemaining) {
+                    Text("사용한 양").tag(false)
+                    Text("남은 양").tag(true)
+                }
+                .pickerStyle(.segmented)
+                Text("사이드바의 프로필별 사용량 막대를 어느 쪽으로 보여 줄지 정해요.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("실행") {

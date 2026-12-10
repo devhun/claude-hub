@@ -89,6 +89,14 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
     @Published private(set) var toast: Toast?
     /// 프로필 목록 (Default 가 항상 맨 앞)
     @Published private(set) var profiles: [Profile] = ProfileStore.load()
+    /// 세션별 상태줄 정보 (sessionId → 상태)
+    @Published private(set) var sessionStatus: [String: SessionStatus] = [:]
+    /// 작업 폴더별 git 상태 (폴더 → 상태, 저장소가 아니면 값 없음)
+    @Published private(set) var gitInfo: [String: GitInfo] = [:]
+    private var gitChecking: Set<String> = []
+    private var gitCheckedAt: [String: Date] = [:]
+    /// 프로필별 5시간·1주일 사용량 (프로필 id → 사용량)
+    @Published private(set) var usage: [String: Usage] = [:]
     /// 프로필별 로그인 상태 (확인 전이면 값 없음)
     @Published private(set) var authStatus: [String: AuthStatus] = [:]
     /// 사이드바에서 보는 프로필 (nil = 전체)
@@ -132,6 +140,10 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
     @Published var notifyWaiting: Bool { didSet { defaults.set(notifyWaiting, forKey: "notifyWaiting") } }
     /// 새 세션을 Remote Control 을 켠 채로 시작할지
     @Published var remoteForNew: Bool { didSet { defaults.set(remoteForNew, forKey: "remoteForNew") } }
+    /// 사이드바 사용량을 남은 양으로 보여 줄지 (기본: 사용한 양)
+    @Published var usageShowsRemaining: Bool {
+        didSet { defaults.set(usageShowsRemaining, forKey: "usageShowsRemaining") }
+    }
     @Published var launchAtLogin: Bool {
         didSet {
             guard launchAtLogin != (SMAppService.mainApp.status == .enabled) else { return }
@@ -191,6 +203,7 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
         notifyDone = defaults.bool(forKey: "notifyDone")
         notifyWaiting = defaults.bool(forKey: "notifyWaiting")
         remoteForNew = defaults.bool(forKey: "remoteForNew")
+        usageShowsRemaining = defaults.bool(forKey: "usageShowsRemaining")
         launchAtLogin = SMAppService.mainApp.status == .enabled
         super.init()
         if let id = defaults.string(forKey: "newSessionProfile"), profiles.contains(where: { $0.id == id }) {
@@ -225,8 +238,25 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
             let info = note.userInfo as? [String: String] ?? [:]
             MainActor.assumeIsolated { self?.handleEvent(info) }
         }
+        DistributedNotificationCenter.default().addObserver(
+            forName: Const.usageNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.loadUsage() }
+        }
+        DistributedNotificationCenter.default().addObserver(
+            forName: Const.statusNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            let sid = (note.userInfo as? [String: String])?["sessionId"]
+            MainActor.assumeIsolated { if let sid { self?.loadStatus(sessionId: sid) } }
+        }
+        DispatchQueue.global(qos: .utility).async { SessionStatusStore.prune() }
+        loadUsage()
+        startUsagePolling()
         timer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refreshLive() }
+            MainActor.assumeIsolated {
+                self?.refreshLive()
+                self?.refreshSelectedGit()
+            }
         }
         resolveClaude(askToInstall: true)
     }
@@ -299,6 +329,8 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
         // 복원이 끝나기 전에는 저장하지 않는다 (빈 목록으로 덮어쓰지 않도록)
         ready = true
         refreshLive()
+        // 복원한 세션의 마지막 상태줄 정보·git 상태를 미리 읽어 둔다
+        for t in tabs { loadStatus(sessionId: t.sessionId) }
         if let s = ws.selectedId, tabs.contains(where: { $0.id == s }),
            profileFilter == nil || profileId(of: s) == profileFilter {
             selectedId = s
@@ -316,19 +348,24 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
         return HookInstaller.command(executable: exe)
     }
 
-    /// 모든 프로필의 settings.json 에 훅을 등록한다
+    /// 모든 프로필의 settings.json 에 훅과 상태줄 중계를 등록한다
     func ensureHooks() {
-        guard let cmd = hookCommand else {
+        guard let cmd = hookCommand, let exe = Bundle.main.executablePath else {
             hookStatus = "개발 실행 중: 훅을 등록하지 않음"
             return
         }
         var failed: [String] = []
         var updated = false
         for p in profiles {
-            switch HookInstaller.sync(command: cmd, events: Const.hookEvents, settings: p.settingsURL) {
-            case .unchanged: break
-            case .updated: updated = true
-            case .failed(let msg): failed.append("\(p.name): \(msg)")
+            for result in [
+                HookInstaller.sync(command: cmd, events: Const.hookEvents, settings: p.settingsURL),
+                StatusLineInstaller.sync(executable: exe, enable: true, settings: p.settingsURL),
+            ] {
+                switch result {
+                case .unchanged: break
+                case .updated: updated = true
+                case .failed(let msg): failed.append("\(p.name): \(msg)")
+                }
             }
         }
         if !failed.isEmpty {
@@ -336,6 +373,7 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
         } else {
             hookStatus = updated ? "훅 등록함 (새로 여는 세션부터 적용)" : "훅 연결됨"
         }
+        loadUsage()
     }
 
     func uninstallHooksAndQuit() {
@@ -343,10 +381,87 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
         quitApp()
     }
 
-    /// 이 앱의 훅을 뺀다
+    /// 이 앱의 훅을 빼고 statusLine 을 원래대로 되돌린다
     private func removeHooks(from profile: Profile) {
-        guard let cmd = hookCommand else { return }
+        guard let cmd = hookCommand, let exe = Bundle.main.executablePath else { return }
         _ = HookInstaller.sync(command: cmd, events: [], settings: profile.settingsURL)
+        _ = StatusLineInstaller.sync(executable: exe, enable: false, settings: profile.settingsURL)
+    }
+
+    // MARK: - 사용량
+
+    /// 프로필별 API 조회를 다시 해도 되는 시각 (요청 제한·실패 시 미룸)
+    private var usageNextFetch: [String: Date] = [:]
+    private var usageTimer: Timer?
+
+    /// 10분마다 사용량 API 를 조회한다. 상태줄로 최근에 받은 값이 있으면 그 프로필은 건너뛴다
+    private func startUsagePolling() {
+        fetchUsage()
+        usageTimer = Timer.scheduledTimer(withTimeInterval: 600, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.fetchUsage() }
+        }
+    }
+
+    func fetchUsage() {
+        let now = Date()
+        for p in profiles {
+            if let u = usage[p.id], now.timeIntervalSince(u.updatedAt) < 540 { continue }
+            if let next = usageNextFetch[p.id], next > now { continue }
+            usageNextFetch[p.id] = now.addingTimeInterval(540)
+            let (dir, isDefault, id) = (p.configDir, p.isDefault, p.id)
+            Task.detached(priority: .utility) {
+                let outcome = await UsageAPI.fetch(configDir: dir, isDefault: isDefault)
+                await MainActor.run {
+                    switch outcome {
+                    case .ok(let u):
+                        UsageStore.save(u, configDir: dir)
+                        self.loadUsage()
+                    case .retryAfter(let t):
+                        self.usageNextFetch[id] = Date().addingTimeInterval(t)
+                    case .unavailable:
+                        self.usageNextFetch[id] = Date().addingTimeInterval(900)
+                    }
+                }
+            }
+        }
+    }
+
+    /// 앱 탭 세션의 상태줄 정보를 읽는다 (다른 세션 것은 무시)
+    func loadStatus(sessionId: String) {
+        guard tabs.contains(where: { $0.sessionId == sessionId }) else { return }
+        let s = SessionStatusStore.load(sessionId: sessionId)
+        if sessionStatus[sessionId] != s { sessionStatus[sessionId] = s }
+        if let dir = s?.currentDir ?? tabs.first(where: { $0.sessionId == sessionId })?.cwd { refreshGit(dir: dir) }
+    }
+
+    /// 보고 있는 세션의 git 상태를 주기적으로 다시 읽는다 (터미널에서 직접 커밋·브랜치 전환한 것도 반영)
+    private func refreshSelectedGit() {
+        guard NSApp.isActive, let t = selected else { return }
+        refreshGit(dir: sessionStatus[t.sessionId]?.currentDir ?? t.cwd)
+    }
+
+    /// 작업 폴더의 git 상태를 백그라운드에서 읽는다 (같은 폴더는 5초에 한 번까지)
+    func refreshGit(dir: String, force: Bool = false) {
+        guard !gitChecking.contains(dir) else { return }
+        if !force, let t = gitCheckedAt[dir], Date().timeIntervalSince(t) < 5 { return }
+        gitChecking.insert(dir)
+        gitCheckedAt[dir] = Date()
+        DispatchQueue.global(qos: .utility).async {
+            let info = GitInfo.read(dir: dir)
+            DispatchQueue.main.async {
+                self.gitChecking.remove(dir)
+                if self.gitInfo[dir] != info { self.gitInfo[dir] = info }
+            }
+        }
+    }
+
+    /// 상태줄 중계·API 조회가 저장해 둔 프로필별 사용량을 읽는다
+    func loadUsage() {
+        var next: [String: Usage] = [:]
+        for p in profiles {
+            if let u = UsageStore.load(configDir: p.configDir) { next[p.id] = u }
+        }
+        if next != usage { usage = next }
     }
 
     // MARK: - 프로필
@@ -460,7 +575,7 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
         if profileFilter == profile.id { profileFilter = nil }
         external.removeAll { $0.profileId == profile.id }
         recent.removeAll { $0.profileId == profile.id }
-        // 남겨 둔 폴더의 settings.json 에서 이 앱의 훅을 뺀다 (앱이 더 이상 그 세션을 보지 않으므로)
+        // 남겨 둔 폴더의 settings.json 에서 이 앱의 훅을 빼고 statusLine 을 되돌린다 (앱이 더 이상 그 세션을 보지 않으므로)
         removeHooks(from: profile)
         save()
         updateBadge()
@@ -712,6 +827,7 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
                 if exitCode == 0 {
                     self.loginSession = nil
                     self.showToast(Toast(message: "‘\(login.profile.name)’ 프로필에 로그인했어요"))
+                    self.fetchUsage()
                 } else {
                     login.failed = true
                 }

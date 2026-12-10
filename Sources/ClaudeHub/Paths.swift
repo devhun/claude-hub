@@ -50,6 +50,12 @@ enum Paths {
 enum Const {
     /// 훅 명령 식별자. settings.json 에서 이 문자열이 들어간 훅만 앱 소유로 본다
     static let hookFlag = "--claude-hub-hook"
+    /// 상태줄 중계 명령 식별자. settings.json 의 statusLine 명령에 이 문자열이 있으면 앱이 감싼 것
+    static let statusLineFlag = "--claude-hub-statusline"
+    /// 상태줄 중계 → 앱 사용량 갱신 알림
+    static let usageNotification = Notification.Name("kr.huns.claudehub.usage")
+    /// 상태줄 중계 → 앱 세션 상태(모델·컨텍스트 등) 갱신 알림. userInfo["sessionId"]
+    static let statusNotification = Notification.Name("kr.huns.claudehub.status")
     /// 훅 프로세스 → 앱 이벤트 전달용 분산 알림 이름
     static let eventNotification = Notification.Name("kr.huns.claudehub.event")
     /// 앱이 등록하는 훅 이벤트
