@@ -28,6 +28,7 @@ struct ContentView: View {
                 EmptyState()
             }
         }
+        .overlay(alignment: .bottom) { ToastView() }
         .toolbar {
             ToolbarItem(placement: .primaryAction) { RemoteToggle() }
             ToolbarItem(placement: .primaryAction) { NewSessionMenu() }
@@ -60,6 +61,38 @@ private struct InstallerView: View {
                 .padding(.leading, 12).padding(.trailing, 4).padding(.vertical, 8)
                 .background(SwiftUI.Color(nsColor: Theme.background))
         }
+    }
+}
+
+/// 창 아래에 잠깐 떴다 사라지는 안내
+private struct ToastView: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        ZStack {
+            if let t = model.toast {
+                HStack(spacing: 12) {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                    Text(t.message).lineLimit(1)
+                    if let sid = t.sessionId, let cwd = t.cwd {
+                        Button("다시 열기") {
+                            model.dismissToast()
+                            model.resume(sessionId: sid, cwd: cwd)
+                        }
+                        .buttonStyle(.link)
+                    }
+                    Button { model.dismissToast() } label: { Image(systemName: "xmark") }
+                        .buttonStyle(.borderless)
+                }
+                .padding(.horizontal, 16).padding(.vertical, 10)
+                .background(.regularMaterial, in: Capsule())
+                .shadow(radius: 8, y: 2)
+                .padding(.bottom, 24)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .id(t.id)
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: model.toast)
     }
 }
 

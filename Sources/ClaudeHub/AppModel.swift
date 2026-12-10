@@ -71,6 +71,8 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
     @Published private(set) var recent: [PastSession] = []
     /// 앱 밖 세션의 대화 제목 (sessionId → 제목)
     @Published private(set) var externalTitles: [String: String] = [:]
+    /// 창 아래에 잠깐 띄우는 안내
+    @Published private(set) var toast: Toast?
 
     @Published var notifyDone: Bool { didSet { defaults.set(notifyDone, forKey: "notifyDone") } }
     @Published var notifyWaiting: Bool { didSet { defaults.set(notifyWaiting, forKey: "notifyWaiting") } }
@@ -454,10 +456,46 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
             tab.ended = (state == nil || state == .open) ? .killed : state
             tab.activity = .idle
             tab.waitingMessage = nil
+            // /exit·Ctrl+C 두 번처럼 직접 끝낸 세션은 탭을 닫고 잠깐 안내만 한다 (최근 세션에 남음).
+            // 비정상 종료는 탭을 남겨 화면의 오류를 볼 수 있게 한다
+            if tab.ended == .exited || exitCode == 0 {
+                self.showToast(Toast(
+                    message: "‘\(tab.displayName)’ 세션을 종료했어요",
+                    sessionId: tab.sessionId, cwd: tab.cwd))
+                self.remove(tab)
+                return
+            }
             self.save()
             self.updateBadge()
             self.refreshRecent()
         }
+    }
+
+    /// 확인 없이 탭을 목록에서 뺀다
+    private func remove(_ tab: SessionTab) {
+        guard let index = tabs.firstIndex(where: { $0.id == tab.id }) else { return }
+        tabs.remove(at: index)
+        if selectedId == tab.id {
+            selectedId = tabs.isEmpty ? nil : tabs[min(index, tabs.count - 1)].id
+        }
+        save()
+        updateBadge()
+        refreshRecent()
+    }
+
+    private var toastTimer: Timer?
+
+    func showToast(_ t: Toast) {
+        toast = t
+        toastTimer?.invalidate()
+        toastTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.toast = nil }
+        }
+    }
+
+    func dismissToast() {
+        toastTimer?.invalidate()
+        toast = nil
     }
 
     // MARK: - 훅 이벤트 → 상태·알림
@@ -555,6 +593,14 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
         NSApp.dockTile.badgeLabel = n > 0 ? "\(n)" : nil
         objectWillChange.send()
     }
+}
+
+/// 잠깐 띄우는 안내. 세션 정보가 있으면 "다시 열기" 를 보여 준다
+struct Toast: Equatable {
+    let id = UUID()
+    let message: String
+    var sessionId: String?
+    var cwd: String?
 }
 
 /// 앱 종료 요청.
