@@ -91,10 +91,13 @@ enum ProfileStore {
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
     }
 
-    /// 이름으로 폴더명을 만든다 (영문·숫자·-·_ 만, 없으면 profile-N)
+    /// 이름으로 폴더명을 만든다 (영문·숫자·-·_ 만, 없으면 profile-N).
+    /// 한글 등은 macOS 가 컴퓨터 이름으로 호스트 이름을 만들 때처럼 로마자로 바꾼다 (회사 → hoesa)
     static func folderName(for name: String, existing: [Profile]) -> String {
         let allowed = Set("abcdefghijklmnopqrstuvwxyz0123456789-_")
-        var base = String(name.lowercased().map { allowed.contains($0) ? $0 : "-" })
+        let latin = (name.applyingTransform(.toLatin, reverse: false) ?? name)
+            .applyingTransform(.stripDiacritics, reverse: false) ?? name
+        var base = String(latin.lowercased().map { allowed.contains($0) ? $0 : "-" })
             .split(separator: "-", omittingEmptySubsequences: true).joined(separator: "-")
         if base.isEmpty || base == Profile.defaultId { base = "profile" }
         let taken = Set(existing.map { ($0.configDir as NSString).lastPathComponent })
