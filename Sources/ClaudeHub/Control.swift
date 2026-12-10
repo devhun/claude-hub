@@ -90,6 +90,13 @@ enum Control {
             } else {
                 report("branch 탭 없음")
             }
+        case "focus":
+            // 알림을 누른 것처럼 세션으로 간다 (id=탭 id)
+            if let id = info["id"] {
+                model.focus(tabId: id)
+                let t = model.tabs.first { $0.id == id }
+                report("focus \(model.selectedId ?? "nil") \(t?.showGit == true ? "git" : "terminal")")
+            }
         case "filter":
             // 사이드바 프로필 탭 (id=all 이면 전체)
             model.profileFilter = info["id"] == "all" ? nil : info["id"]

@@ -1185,7 +1185,11 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
         if let tab = tabs.first(where: { $0.id == tabId }) {
             // 다른 프로필만 보고 있으면 그 세션의 프로필로 바꿔야 사이드바에 보인다
             if let f = profileFilter, f != tab.profileId { profileFilter = tab.profileId }
+            // 알림(입력 필요·완료)은 터미널을 봐야 하니 Git 탭을 보고 있었어도 터미널로 돌린다
+            tab.showGit = false
             selectedId = tab.id
+            let t = tab.terminal
+            DispatchQueue.main.async { t.window?.makeFirstResponder(t) }
         }
         NSApp.activate(ignoringOtherApps: true)
         // 최소화했거나 다른 창 뒤에 있으면 메인 창을 앞으로
