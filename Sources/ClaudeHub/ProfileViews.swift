@@ -265,9 +265,9 @@ struct ProfileSettingsSection: View {
 
     var body: some View {
         Section("프로필") {
-            ForEach(model.profiles) { p in ProfileRow(profile: p) }
+            ProfileReorderRows { p in ProfileRow(profile: p) }
             Button("프로필 추가…") { adding = true }
-            Text("프로필마다 설정 폴더(CLAUDE_CONFIG_DIR)와 로그인이 따로예요. Default 는 항상 ~/.claude 를 써요.")
+            Text("프로필마다 설정 폴더(CLAUDE_CONFIG_DIR)와 로그인이 따로예요. Default 는 항상 ~/.claude 를 써요.\n왼쪽 손잡이(≡)를 끌어 순서를 바꿀 수 있어요. Default 는 맨 앞에 고정돼요.")
                 .font(.caption).foregroundStyle(.secondary)
         }
         .sheet(isPresented: $adding) { AddProfileSheet().environmentObject(model) }
@@ -316,10 +316,11 @@ struct ProfileManagerPopover: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text("프로필").font(.headline).padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 8)
-            ForEach(model.profiles) { p in
+            ProfileReorderRows { p in
                 ProfileRow(profile: p, beforeAction: close)
-                    .padding(.horizontal, 14).padding(.vertical, 6)
+                    .padding(.trailing, 14).padding(.vertical, 6)
             }
+            .padding(.leading, 6)
             Divider().padding(.top, 6)
             Button(action: add) {
                 Label("프로필 추가…", systemImage: "plus")
@@ -331,6 +332,51 @@ struct ProfileManagerPopover: View {
         }
         .frame(minWidth: 460)
         .task { model.refreshAuth() }
+    }
+}
+
+/// 끌어서 순서를 바꿀 수 있는 프로필 줄 목록 (설정과 프로필 관리 팝오버에서 같이 씀).
+/// Default 는 맨 앞 고정이라 손잡이가 없고, 다른 프로필을 Default 위에 놓으면 두 번째 자리로 간다.
+/// 끄는 동안 지나가는 줄마다 자리를 바꿔 미리 보여 주고, 바뀐 순서는 바로 저장된다
+struct ProfileReorderRows<Row: View>: View {
+    @EnvironmentObject var model: AppModel
+    @ViewBuilder let row: (Profile) -> Row
+    @State private var dragging: String?
+
+    var body: some View {
+        ForEach(model.profiles) { p in
+            HStack(spacing: 6) {
+                Image(systemName: "line.3.horizontal")
+                    .foregroundStyle(p.isDefault ? .clear : .secondary)
+                    .frame(width: 16)
+                    .contentShape(Rectangle())
+                    .help(p.isDefault ? "" : "끌어서 순서 바꾸기")
+                    .onDrag {
+                        guard !p.isDefault else { return NSItemProvider() }
+                        dragging = p.id
+                        return NSItemProvider(object: p.id as NSString)
+                    }
+                row(p)
+            }
+            .onDrop(of: [.text], delegate: Drop(target: p.id, model: model, dragging: $dragging))
+        }
+    }
+
+    private struct Drop: DropDelegate {
+        let target: String
+        let model: AppModel
+        @Binding var dragging: String?
+
+        func validateDrop(info: DropInfo) -> Bool { dragging != nil }
+        func dropEntered(info: DropInfo) {
+            guard let d = dragging, d != target else { return }
+            withAnimation(.easeOut(duration: 0.15)) { model.moveProfile(d, to: target) }
+        }
+        func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
+        func performDrop(info: DropInfo) -> Bool {
+            dragging = nil
+            return true
+        }
     }
 }
 

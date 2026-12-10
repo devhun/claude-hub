@@ -124,9 +124,12 @@ private struct Sidebar: View {
     var body: some View {
         List(selection: $model.selectedId) {
             if tree {
-                ForEach(treeNodes) { node in
+                let nodes = treeNodes
+                ForEach(nodes) { node in
                     treeRow(node).tag(node.tag)
+                        .moveDisabled(!node.isTab)
                 }
+                .onMove { moveInTree(nodes, from: $0, to: $1) }
             } else {
                 flat
             }
@@ -162,7 +165,13 @@ private struct Sidebar: View {
 
     @ViewBuilder private var flat: some View {
         Section("세션") {
+            // 끌어서 순서를 바꾼다 (저장되어 다음 실행에도 유지)
             ForEach(model.visibleTabs) { tabRow($0) }
+                .onMove { from, to in
+                    var ids = model.visibleTabs.map(\.id)
+                    ids.move(fromOffsets: from, toOffset: to)
+                    model.reorderTabs(ids)
+                }
             if model.visibleTabs.isEmpty && model.ready {
                 Text("열린 세션이 없어요").font(.caption).foregroundStyle(.secondary)
                     .tag("empty")
@@ -208,6 +217,9 @@ private struct Sidebar: View {
             case .past(let p): return AppModel.recentTag(p.sessionId)
             }
         }
+        var isTab: Bool { if case .tab = self { return true } else { return false } }
+        /// 프로필 줄이면 그 프로필 id
+        var profileHeader: String? { if case .profile(let p, _) = self { return p.id } else { return nil } }
         var level: Int {
             switch self {
             case .profile: return 0
@@ -236,6 +248,22 @@ private struct Sidebar: View {
             }
         }
         return nodes
+    }
+
+    /// 트리에서 세션을 끌어 옮겼을 때: 같은 프로필 안에서만 순서를 바꾼다
+    private func moveInTree(_ nodes: [Node], from: IndexSet, to: Int) {
+        guard from.count == 1, let i = from.first, case .tab(let moved) = nodes[i] else { return }
+        var list = nodes
+        list.move(fromOffsets: from, toOffset: to)
+        // 옮긴 뒤 바로 위쪽에서 가장 가까운 프로필 줄이 원래 프로필이어야 한다
+        guard let at = list.firstIndex(where: { $0.id == moved.id }),
+              list[..<at].last(where: { $0.profileHeader != nil })?.profileHeader == moved.profileId
+        else { return }
+        let order = list.compactMap { node -> String? in
+            if case .tab(let t) = node, t.profileId == moved.profileId { return t.id }
+            return nil
+        }
+        model.reorderTabs(order)
     }
 
     @ViewBuilder private func treeRow(_ node: Node) -> some View {

@@ -510,6 +510,34 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
         return errors
     }
 
+    /// 프로필 순서를 바꾼다: id 프로필을 target 자리로 옮긴다 (Default 는 맨 앞 고정)
+    func moveProfile(_ id: String, to target: String) {
+        guard id != Profile.defaultId, id != target,
+              let from = profiles.firstIndex(where: { $0.id == id }),
+              let to = profiles.firstIndex(where: { $0.id == target })
+        else { return }
+        var list = profiles
+        let p = list.remove(at: from)
+        list.insert(p, at: max(1, to))
+        profiles = list
+        ProfileStore.save(profiles)
+    }
+
+    /// 열린 세션 순서를 바꾼다. order 는 일부 탭(보이는 탭·한 프로필의 탭)의 새 순서이고,
+    /// 그 탭들이 차지하던 자리에 새 순서대로 다시 채운다 (다른 탭의 위치는 그대로)
+    func reorderTabs(_ order: [String]) {
+        let ids = Set(order)
+        guard ids.count == order.count else { return }
+        let slots = tabs.indices.filter { ids.contains(tabs[$0].id) }
+        guard slots.count == order.count else { return }
+        let byId = Dictionary(uniqueKeysWithValues: tabs.map { ($0.id, $0) })
+        var list = tabs
+        for (slot, id) in zip(slots, order) { list[slot] = byId[id]! }
+        guard list.map(\.id) != tabs.map(\.id) else { return }
+        tabs = list
+        save()
+    }
+
     /// 이미 있는 설정 폴더를 프로필로 등록한다 (삭제했던 프로필 되살리기 등). 실패하면 이유를 돌려준다
     func registerProfile(name: String, folder: URL, login: Bool) -> String? {
         let path = folder.standardizedFileURL.path

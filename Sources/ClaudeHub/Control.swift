@@ -32,6 +32,14 @@ enum Control {
         switch info["cmd"] {
         case "snapshot":
             report("snapshot " + snapshot(name: info["name"] ?? "shot").joined(separator: " "))
+        case "move-profile":
+            // 끌어서 놓기와 같은 순서 변경 (id 를 to 자리로)
+            model.moveProfile(info["id"] ?? "", to: info["to"] ?? "")
+            report("profiles " + model.profiles.map(\.id).joined(separator: ","))
+        case "move-tabs":
+            // 일부 탭의 새 순서 (ids=a,b,c)
+            model.reorderTabs((info["ids"] ?? "").split(separator: ",").map(String.init))
+            report("tabs " + model.tabs.map(\.id).joined(separator: ","))
         case "select":
             model.selectedId = info["id"].flatMap { $0.isEmpty ? nil : $0 }
             report("select \(model.selectedId ?? "nil")")
