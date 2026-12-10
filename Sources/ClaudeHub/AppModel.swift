@@ -605,13 +605,26 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "‘\(profile.name)’ 프로필을 삭제할까요?"
-        var info = "Claude Hub 목록에서만 지워요. 설정 폴더 \(shortPath(profile.configDir)) 는 그대로 남아요."
+        let folder = URL(fileURLWithPath: profile.configDir).standardizedFileURL
+        // 다른 프로필 폴더를 품고 있는 폴더면 지우지 않는다
+        let others = profiles.filter { $0.id != profile.id }
+            .map { URL(fileURLWithPath: $0.configDir).standardizedFileURL.path }
+        let canTrash = Self.canTrashProfileFolder(folder)
+            && !others.contains { $0 == folder.path || $0.hasPrefix(folder.path + "/") }
+        var info = "Claude Hub 목록에서 지워요. 체크하지 않으면 설정 폴더 \(shortPath(profile.configDir)) 는 그대로 남아요."
+        if canTrash { info += "\n폴더를 함께 지우면 휴지통으로 옮겨요 (대화 기록·설정 포함, 휴지통에서 되살릴 수 있음)." }
         let running = mine.filter(\.running)
         if !running.isEmpty { info += "\n\n실행 중인 세션 \(running.count)개를 종료합니다." }
         alert.informativeText = info
+        if canTrash {
+            alert.showsSuppressionButton = true
+            alert.suppressionButton?.title = "설정 폴더도 함께 삭제 (휴지통으로)"
+            alert.suppressionButton?.state = .off
+        }
         alert.addButton(withTitle: "삭제")
         alert.addButton(withTitle: "취소")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let trashFolder = canTrash && alert.suppressionButton?.state == .on
 
         for t in mine {
             if t.running { t.terminal.terminate() }
@@ -624,10 +637,40 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
         if profileFilter == profile.id { profileFilter = nil }
         external.removeAll { $0.profileId == profile.id }
         recent.removeAll { $0.profileId == profile.id }
-        // 남겨 둔 폴더의 settings.json 에서 이 앱의 훅을 빼고 statusLine 을 되돌린다 (앱이 더 이상 그 세션을 보지 않으므로)
-        removeHooks(from: profile)
+        if trashFolder {
+            // 세션이 다 끝난 뒤에 옮긴다 (끝나는 중에 폴더에 다시 쓰지 않도록)
+            trashWhenStopped(folder, sessions: running, name: profile.name, deadline: Date().addingTimeInterval(3))
+        } else {
+            // 남겨 둔 폴더의 settings.json 에서 이 앱의 훅을 빼고 statusLine 을 되돌린다 (앱이 더 이상 그 세션을 보지 않으므로)
+            removeHooks(from: profile)
+        }
         save()
         updateBadge()
+    }
+
+    /// 프로필 폴더를 휴지통으로 옮겨도 되는지: 실제 폴더이고, Default·홈·그 위 폴더가 아니어야 한다
+    static func canTrashProfileFolder(_ folder: URL) -> Bool {
+        let path = folder.resolvingSymlinksInPath().path
+        let home = Paths.userHome.resolvingSymlinksInPath().path
+        let protected = [Paths.defaultClaudeDir.resolvingSymlinksInPath().path, home, "/"]
+        guard !protected.contains(path), !home.hasPrefix(path + "/") else { return false }
+        var dir: ObjCBool = false
+        return FileManager.default.fileExists(atPath: path, isDirectory: &dir) && dir.boolValue
+    }
+
+    private func trashWhenStopped(_ folder: URL, sessions: [SessionTab], name: String, deadline: Date) {
+        if sessions.contains(where: { $0.terminal.process.running }) && Date() < deadline {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                self.trashWhenStopped(folder, sessions: sessions, name: name, deadline: deadline)
+            }
+            return
+        }
+        do {
+            try FileManager.default.trashItem(at: folder, resultingItemURL: nil)
+            showToast(Toast(message: "‘\(name)’ 프로필 폴더를 휴지통으로 옮겼어요"))
+        } catch {
+            showToast(Toast(message: "폴더를 휴지통으로 옮기지 못했어요: \(error.localizedDescription)"))
+        }
     }
 
     // MARK: - 세션 열기·닫기
