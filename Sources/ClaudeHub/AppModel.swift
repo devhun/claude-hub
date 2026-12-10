@@ -118,6 +118,7 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
     // MARK: - 시작
 
     func bootstrap() {
+        Control.start(self)
         Notifier.shared.setup { [weak self] tabId in
             if tabId == UpdateController.notificationTarget {
                 UpdateController.shared.promptInstall()

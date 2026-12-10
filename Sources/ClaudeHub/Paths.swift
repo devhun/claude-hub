@@ -9,6 +9,9 @@ enum Paths {
     /// claude 설치·~/.claude 아래 모든 경로·앱에서 여는 세션의 HOME 이 그 임시 홈을 쓴다
     static let simulatedHome = env["CLAUDE_HUB_SIMULATE_NO_CLAUDE"]
 
+    /// 시험 인스턴스 (앱 데이터나 홈을 임시 폴더로 바꿔 실행). 시스템 전역에 흔적을 남기는 일은 하지 않는다
+    static var isTest: Bool { env["CLAUDE_HUB_HOME"] != nil || simulatedHome != nil }
+
     /// Claude Code 데이터 폴더 (~/.claude)
     private static var claudeDir: URL {
         if let sim = simulatedHome { return URL(fileURLWithPath: sim).appendingPathComponent(".claude") }
