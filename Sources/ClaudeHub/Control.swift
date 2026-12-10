@@ -97,6 +97,16 @@ enum Control {
                 let t = model.tabs.first { $0.id == id }
                 report("focus \(model.selectedId ?? "nil") \(t?.showGit == true ? "git" : "terminal")")
             }
+        case "hit":
+            // 고른 세션 터미널 한가운데를 누르면 어떤 뷰가 받는지, 첫 응답자는 무엇인지 (클릭이 막혔는지 확인용)
+            if let t = model.selected?.terminal, let w = t.window, let cv = w.contentView {
+                let p = t.convert(NSPoint(x: t.bounds.midX, y: t.bounds.midY), to: nil)
+                let v = cv.hitTest(cv.convert(p, from: nil))
+                let isTerm = v.map { $0 === t || $0.isDescendant(of: t) } ?? false
+                report("hit \(v.map { String(describing: type(of: $0)) } ?? "nil") terminal=\(isTerm) first=\(w.firstResponder.map { String(describing: type(of: $0)) } ?? "nil")")
+            } else {
+                report("hit 터미널 없음")
+            }
         case "filter":
             // 사이드바 프로필 탭 (id=all 이면 전체)
             model.profileFilter = info["id"] == "all" ? nil : info["id"]
