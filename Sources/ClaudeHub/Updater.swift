@@ -164,7 +164,13 @@ final class Updater: NSObject, URLSessionTaskDelegate {
         let dest = Bundle.main.bundlePath
         let script = """
         pid="$1"; dest="$2"; new="$3"; stage="$(dirname "$new")"
-        while kill -0 "$pid" 2>/dev/null; do sleep 0.2; done
+        # 앱이 정상 종료하기를 최대 60초 기다리고, 그래도 남아 있으면 강제 종료한다
+        n=0
+        while kill -0 "$pid" 2>/dev/null; do
+            n=$((n + 1))
+            if [ "$n" -ge 300 ]; then kill -9 "$pid" 2>/dev/null; sleep 0.5; break; fi
+            sleep 0.2
+        done
         rm -rf "$dest.old"
         if mv "$dest" "$dest.old" && mv "$new" "$dest"; then
             rm -rf "$dest.old"
@@ -328,7 +334,7 @@ final class UpdateController: ObservableObject {
                     try self.updater.launchInstaller(newApp: newApp)
                     self.status = "다시 시작하는 중…"
                     // 정상 종료 경로: 세션 목록 저장 → claude 종료 → 교체 → 새 버전이 --resume 으로 복원
-                    NSApp.terminate(nil)
+                    quitApp()
                 } catch {
                     self.status = "설치 실패: \(error.localizedDescription)"
                     Self.alert("업데이트 설치 실패", error.localizedDescription)

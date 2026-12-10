@@ -61,6 +61,10 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
     @Published private(set) var recentDirs: [String] = []
     @Published private(set) var hookStatus = "확인 중…"
     @Published private(set) var ready = false
+    /// claude 설치 중이면 설치 터미널
+    @Published private(set) var installer: LocalProcessTerminalView?
+    /// 설치 실패 시 메시지
+    @Published private(set) var installError: String?
     /// 앱 밖(iTerm 등)에서 실행 중인 세션
     @Published private(set) var external: [LiveSession] = []
     /// 최근 대화 기록 중 열려 있지 않은 것
@@ -121,7 +125,6 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
             NSApp.activate(ignoringOtherApps: true)
         }
         UpdateController.shared.start()
-        ensureHooks()
         DistributedNotificationCenter.default().addObserver(
             forName: Const.eventNotification, object: nil, queue: .main
         ) { [weak self] note in
@@ -131,14 +134,54 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
         timer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.refreshLive() }
         }
-        // 셸에서 PATH 를 알아낸 뒤 지난 세션을 복원한다
+        resolveClaude(askToInstall: true)
+    }
+
+    /// 셸에서 PATH 와 claude 위치를 알아낸 뒤, 있으면 훅 등록·세션 복원. 없으면 설치를 묻는다
+    private func resolveClaude(askToInstall: Bool) {
         DispatchQueue.global(qos: .userInitiated).async {
             let resolved = ClaudeEnv.resolve()
             DispatchQueue.main.async {
                 self.claude = resolved
-                self.restoreWorkspace()
+                if resolved.installed {
+                    self.installer = nil
+                    self.installError = nil
+                    self.ensureHooks()
+                    self.restoreWorkspace()
+                } else if askToInstall {
+                    self.askToInstallClaude()
+                } else {
+                    self.installError = "설치가 끝났지만 claude 실행 파일을 찾지 못했어요."
+                }
             }
         }
+    }
+
+    private func askToInstallClaude() {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "Claude Code 가 설치되어 있지 않아요"
+        alert.informativeText = "Claude Hub 는 Claude Code(claude 명령)가 있어야 동작합니다.\n공식 설치 방법으로 지금 설치할까요?\n\n\(ClaudeEnv.installCommand)"
+        alert.addButton(withTitle: "설치")
+        alert.addButton(withTitle: "종료")
+        if alert.runModal() == .alertFirstButtonReturn {
+            installClaude()
+        } else {
+            quitApp()
+        }
+    }
+
+    /// 공식 설치 스크립트를 앱 안 터미널에서 실행한다 (진행 상황이 보이도록)
+    func installClaude() {
+        installError = nil
+        let term = LocalProcessTerminalView(frame: NSRect(x: 0, y: 0, width: 900, height: 600))
+        Theme.apply(term)
+        term.processDelegate = self
+        installer = term
+        term.startProcess(
+            executable: "/bin/bash", args: ["-c", ClaudeEnv.installCommand],
+            environment: claude.environment.map { "\($0.key)=\($0.value)" },
+            execName: "bash", currentDirectory: NSHomeDirectory())
     }
 
     private func restoreWorkspace() {
@@ -179,7 +222,7 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
 
     func uninstallHooksAndQuit() {
         if let cmd = hookCommand { _ = HookInstaller.sync(command: cmd, events: []) }
-        NSApp.terminate(nil)
+        quitApp()
     }
 
     // MARK: - 세션 열기·닫기
@@ -394,6 +437,14 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
 
     func processTerminated(source: TerminalView, exitCode: Int32?) {
         DispatchQueue.main.async {
+            if let inst = self.installer, inst === source {
+                if exitCode == 0 {
+                    self.resolveClaude(askToInstall: false)
+                } else {
+                    self.installError = "설치에 실패했어요 (종료 코드 \(exitCode.map(String.init) ?? "?"))."
+                }
+                return
+            }
             guard let tab = self.tab(for: source) else { return }
             tab.running = false
             guard !self.quitting else { return }
@@ -502,6 +553,14 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
         NSApp.dockTile.badgeLabel = n > 0 ? "\(n)" : nil
         objectWillChange.send()
     }
+}
+
+/// 앱 종료 요청.
+/// GCD 메인 큐 블록 안에서 NSApp.terminate 를 부르면, 종료 처리(.terminateLater)가 그 블록 안에서
+/// 런루프를 돌며 기다리는 동안 메인 큐의 다른 블록(세션 종료 확인)이 실행되지 못해 멈춘다.
+/// 그래서 큐가 아닌 런루프에서 실행되도록 넘긴다
+func quitApp() {
+    RunLoop.main.perform(inModes: [.common]) { NSApp.terminate(nil) }
 }
 
 func shortPath(_ path: String) -> String {

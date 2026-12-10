@@ -6,6 +6,14 @@ struct ContentView: View {
     @EnvironmentObject var model: AppModel
 
     var body: some View {
+        if let term = model.installer {
+            InstallerView(terminal: term)
+        } else {
+            main
+        }
+    }
+
+    private var main: some View {
         NavigationSplitView {
             Sidebar()
                 .navigationSplitViewColumnWidth(min: 200, ideal: 250, max: 360)
@@ -27,6 +35,30 @@ struct ContentView: View {
             ?? model.selectedExternal.map(model.name)
             ?? model.selectedRecent?.displayName
             ?? "Claude Hub")
+    }
+}
+
+/// Claude Code 설치 화면 (공식 설치 스크립트 실행 과정을 그대로 보여 줌)
+private struct InstallerView: View {
+    @EnvironmentObject var model: AppModel
+    let terminal: LocalProcessTerminalView
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                if model.installError == nil { ProgressView().controlSize(.small) }
+                Text(model.installError ?? "Claude Code 설치 중…").font(.headline)
+                Spacer()
+                if model.installError != nil {
+                    Button("다시 시도") { model.installClaude() }.keyboardShortcut(.defaultAction)
+                    Button("종료") { quitApp() }
+                }
+            }
+            .padding(12)
+            TerminalHost(terminal: terminal)
+                .padding(.leading, 12).padding(.trailing, 4).padding(.vertical, 8)
+                .background(SwiftUI.Color(nsColor: Theme.background))
+        }
     }
 }
 

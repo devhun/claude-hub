@@ -6,7 +6,12 @@ enum ClaudeEnv {
     struct Resolved {
         var claudePath: String
         var environment: [String: String]
+        /// claude 실행 파일을 찾았는지
+        var installed: Bool { claudePath.hasPrefix("/") }
     }
+
+    /// 공식 설치 명령 (https://docs.claude.com/en/docs/claude-code/setup)
+    static let installCommand = "curl -fsSL https://claude.ai/install.sh | bash"
 
     static func resolve() -> Resolved {
         var env = ProcessInfo.processInfo.environment

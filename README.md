@@ -33,7 +33,7 @@ xattr -dr com.apple.quarantine "/Applications/Claude Hub.app"
 ./build.sh --install   # 빌드 → /Applications/Claude Hub.app 설치 → 실행 (버전 0.0.0-dev)
 ```
 
-처음 실행하면 알림 권한을 묻는다.
+처음 실행하면 알림 권한을 묻는다. Claude Code(`claude`)가 없으면 공식 설치 명령(`curl -fsSL https://claude.ai/install.sh | bash`)으로 설치할지 묻고, 거절하면 앱을 종료한다.
 
 ## 업데이트
 
