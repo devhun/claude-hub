@@ -178,9 +178,11 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
         Theme.apply(term)
         term.processDelegate = self
         installer = term
+        var env = claude.environment
+        if let sim = Paths.simulatedHome { env["HOME"] = sim }
         term.startProcess(
             executable: "/bin/bash", args: ["-c", ClaudeEnv.installCommand],
-            environment: claude.environment.map { "\($0.key)=\($0.value)" },
+            environment: env.map { "\($0.key)=\($0.value)" },
             execName: "bash", currentDirectory: NSHomeDirectory())
     }
 

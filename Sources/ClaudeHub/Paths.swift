@@ -5,16 +5,26 @@ enum Paths {
     private static let env = ProcessInfo.processInfo.environment
     private static let home = FileManager.default.homeDirectoryForCurrentUser
 
+    /// 테스트용: CLAUDE_HUB_SIMULATE_NO_CLAUDE=<임시 홈> 이면 claude 가 없는 새 맥처럼 동작한다.
+    /// claude 설치·~/.claude 아래 모든 경로·앱에서 여는 세션의 HOME 이 그 임시 홈을 쓴다
+    static let simulatedHome = env["CLAUDE_HUB_SIMULATE_NO_CLAUDE"]
+
+    /// Claude Code 데이터 폴더 (~/.claude)
+    private static var claudeDir: URL {
+        if let sim = simulatedHome { return URL(fileURLWithPath: sim).appendingPathComponent(".claude") }
+        return home.appendingPathComponent(".claude")
+    }
+
     /// Claude Code 사용자 설정 (훅 등록 대상)
     static var claudeSettings: URL {
         if let p = env["CLAUDE_HUB_SETTINGS"] { return URL(fileURLWithPath: p) }
-        return home.appendingPathComponent(".claude/settings.json")
+        return claudeDir.appendingPathComponent("settings.json")
     }
 
     /// Claude Code 가 실행 중인 세션마다 남기는 메타 파일 폴더 (세션이 끝나면 지워짐)
     static var claudeSessionsDir: URL {
         if let p = env["CLAUDE_HUB_SESSIONS_DIR"] { return URL(fileURLWithPath: p) }
-        return home.appendingPathComponent(".claude/sessions")
+        return claudeDir.appendingPathComponent("sessions")
     }
 
     /// 앱 데이터 폴더 (세션 등록부)
@@ -30,7 +40,7 @@ enum Paths {
 
     /// Claude Code 대화 기록 폴더 (~/.claude/projects/<인코딩된 cwd>/<sessionId>.jsonl)
     static var claudeProjectsDir: URL {
-        home.appendingPathComponent(".claude/projects")
+        claudeDir.appendingPathComponent("projects")
     }
 }
 

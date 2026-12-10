@@ -13,6 +13,7 @@ enum ClaudeEnv {
     /// 공식 설치 명령 (https://docs.claude.com/en/docs/claude-code/setup)
     static let installCommand = "curl -fsSL https://claude.ai/install.sh | bash"
 
+
     static func resolve() -> Resolved {
         var env = ProcessInfo.processInfo.environment
         let shell = env["SHELL"] ?? "/bin/zsh"
@@ -33,6 +34,14 @@ enum ClaudeEnv {
         // 터미널 앱에서 실행했을 때 묻어오는 값은 지운다
         for key in ["TERM_PROGRAM", "TERM_PROGRAM_VERSION", "TERM_SESSION_ID", "ITERM_SESSION_ID", "ITERM_PROFILE"] {
             env.removeValue(forKey: key)
+        }
+
+        if let sim = Paths.simulatedHome {
+            // 세션도 임시 홈에서 실행해 진짜 ~/.claude 와 섞이지 않게 한다
+            env["HOME"] = sim
+            let path = "\(sim)/.local/bin/claude"
+            let found = FileManager.default.isExecutableFile(atPath: path)
+            return Resolved(claudePath: found ? path : "claude", environment: env)
         }
 
         var claude = value("__CH_CLAUDE__=") ?? ""
