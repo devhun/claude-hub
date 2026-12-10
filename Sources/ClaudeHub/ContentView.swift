@@ -29,6 +29,7 @@ struct ContentView: View {
             }
         }
         .toolbar {
+            ToolbarItem(placement: .primaryAction) { RemoteToggle() }
             ToolbarItem(placement: .primaryAction) { NewSessionMenu() }
         }
         .navigationTitle(model.selected?.displayName
@@ -399,13 +400,27 @@ private struct TerminalHost: NSViewRepresentable {
 
 // MARK: - 새 세션
 
+/// 새 세션을 Remote Control 을 켠 채로 시작할지. 켜져 있으면 버튼이 눌린 상태로 강조된다
+struct RemoteToggle: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        Toggle(isOn: $model.remoteForNew) {
+            Label("새 세션 Remote Control", systemImage: "antenna.radiowaves.left.and.right")
+        }
+        .toggleStyle(.button)
+        .help(model.remoteForNew
+              ? "새 세션을 Remote Control 을 켠 채로 시작해요 (켜짐)"
+              : "새 세션을 Remote Control 없이 시작해요 (꺼짐)")
+    }
+}
+
 struct NewSessionMenu: View {
     @EnvironmentObject var model: AppModel
 
     var body: some View {
         Menu {
             Button("폴더 선택…") { model.chooseFolderAndCreate() }
-            Toggle("Remote Control 켜고 시작", isOn: $model.remoteForNew)
             if !model.recentDirs.isEmpty {
                 Divider()
                 Section("최근 폴더") {
@@ -495,7 +510,7 @@ struct SettingsView: View {
             }
             Section("새 세션") {
                 Toggle("Remote Control 켜고 시작", isOn: $model.remoteForNew)
-                Text("켜 두면 새 세션을 claude --remote-control 로 시작해 폰·웹에서 바로 이어 쓸 수 있어요. + 메뉴에서도 바꿀 수 있어요.")
+                Text("켜 두면 새 세션을 claude --remote-control 로 시작해 폰·웹에서 바로 이어 쓸 수 있어요. 툴바의 안테나 버튼으로도 바꿀 수 있어요.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("실행") {
