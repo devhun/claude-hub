@@ -71,6 +71,28 @@ enum ClaudeEnv {
 
 /// 세션의 대화 기록이 있는지 (없으면 --resume 이 실패하므로 새로 시작해야 함)
 enum Transcript {
+    /// 마지막으로 보낸 요청. 기록 파일 끝의 last-prompt 항목에서 읽는다 (앱을 다시 켠 뒤 알림 문구용)
+    static func lastPrompt(sessionId: String, in root: URL) -> String? {
+        let fm = FileManager.default
+        guard let dirs = try? fm.contentsOfDirectory(atPath: root.path) else { return nil }
+        for d in dirs {
+            let url = root.appendingPathComponent("\(d)/\(sessionId).jsonl")
+            guard let h = try? FileHandle(forReadingFrom: url) else { continue }
+            defer { try? h.close() }
+            let size = (try? h.seekToEnd()) ?? 0
+            let chunk: UInt64 = 256 * 1024
+            try? h.seek(toOffset: size > chunk ? size - chunk : 0)
+            let text = String(decoding: h.readData(ofLength: Int(chunk)), as: UTF8.self)
+            for line in text.split(separator: "\n").reversed() where line.contains("\"last-prompt\"") {
+                guard let o = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+                      let p = o["lastPrompt"] as? String, !p.isEmpty else { continue }
+                return p
+            }
+            return nil
+        }
+        return nil
+    }
+
     static func exists(sessionId: String, in root: URL) -> Bool {
         let fm = FileManager.default
         guard let dirs = try? fm.contentsOfDirectory(atPath: root.path) else { return false }

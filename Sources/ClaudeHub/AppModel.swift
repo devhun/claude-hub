@@ -14,6 +14,8 @@ final class SessionTab: ObservableObject, Identifiable {
     @Published var running = false
     @Published var activity: Activity = .idle
     @Published var waitingMessage: String?
+    /// 마지막으로 보낸 요청 (알림 문구용)
+    var lastPrompt: String?
     /// 보고 있지 않을 때 작업을 마치고 입력을 기다림 (탭을 보면 지워짐)
     @Published var unread = false
     /// 종료된 경우 사유
@@ -924,6 +926,8 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
         }
         updateBadge()
 
+        if event == "UserPromptSubmit", let p = info["prompt"] { tab.lastPrompt = p }
+
         // 지금 보고 있는 탭이면 알리지 않는다
         let watching = NSApp.isActive && selectedId == tab.id
         // 보지 않는 사이 작업을 마쳤으면 독 배지에 센다. 다시 일을 시작하면 지운다
@@ -936,20 +940,55 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
         guard !watching else { return }
         switch event {
         case "Stop" where notifyDone:
-            Notifier.shared.post(title: "작업 완료", subtitle: tab.displayName, body: shortPath(tab.cwd), tabId: tab.id)
+            Notifier.shared.post(title: "✅ 작업 완료 · \(tab.displayName)", subtitle: promptLine(tab),
+                                 body: info["reply"].flatMap(replyPreview).map { "🤖 " + $0 } ?? "📁 " + shortPath(tab.cwd), tabId: tab.id)
         case "StopFailure" where notifyDone:
-            Notifier.shared.post(title: "작업 실패", subtitle: tab.displayName, body: shortPath(tab.cwd), tabId: tab.id)
+            Notifier.shared.post(title: "❌ 작업 실패 · \(tab.displayName)", subtitle: promptLine(tab),
+                                 body: "📁 " + shortPath(tab.cwd), tabId: tab.id)
         case "PermissionRequest" where notifyWaiting,
              "Notification" where notifyWaiting && info["notificationType"] != "idle_prompt":
             // PermissionRequest 와 Notification(permission_prompt) 이 연달아 오므로 한 번만 알린다
             if let last = lastWaitingNotice[tab.id], Date().timeIntervalSince(last) < 10 { return }
             lastWaitingNotice[tab.id] = Date()
             Notifier.shared.post(
-                title: "입력 필요", subtitle: tab.displayName,
-                body: info["message"] ?? "응답을 기다리고 있어요", tabId: tab.id)
+                title: "✋ 입력 필요 · \(tab.displayName)", subtitle: promptLine(tab),
+                body: "🔐 " + (info["message"] ?? "응답을 기다리고 있어요"), tabId: tab.id)
         default:
             break
         }
+    }
+
+    /// 알림 부제목: 마지막으로 보낸 요청을 한 줄로. 앱을 다시 켠 뒤라 모르면 기록 파일에서 읽는다
+    private func promptLine(_ tab: SessionTab) -> String? {
+        if tab.lastPrompt == nil {
+            tab.lastPrompt = Transcript.lastPrompt(sessionId: tab.sessionId, in: profile(tab.profileId).projectsDir)
+        }
+        guard let p = tab.lastPrompt else { return nil }
+        let line = oneLine(p)
+        return line.isEmpty ? nil : "💬 " + line
+    }
+
+    /// 알림 본문: Claude 답변 앞부분. 마크다운 기호·코드 블록·표를 걷어내 읽을 수 있는 글만 남긴다
+    private func replyPreview(_ reply: String) -> String? {
+        var lines: [String] = []
+        var inCode = false
+        for raw in reply.split(separator: "\n", omittingEmptySubsequences: true) {
+            var l = raw.trimmingCharacters(in: .whitespaces)
+            if l.hasPrefix("```") { inCode.toggle(); continue }
+            if inCode || l.hasPrefix("|") || l.allSatisfy({ "-*_=".contains($0) }) { continue }
+            while let f = l.first, "#>-*+".contains(f) { l = String(l.dropFirst()).trimmingCharacters(in: .whitespaces) }
+            l = l.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "`", with: "")
+            if !l.isEmpty { lines.append(l) }
+            if lines.joined().count > 200 { break }
+        }
+        let text = lines.joined(separator: " ")
+        return text.isEmpty ? nil : String(text.prefix(200))
+    }
+
+    private func oneLine(_ s: String) -> String {
+        let t = s.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }.joined(separator: " ")
+        return t.count > 80 ? String(t.prefix(80)) + "…" : t
     }
 
     /// 세션 이름과 Remote Control 연결 여부는 ~/.claude/sessions 에서 읽는다
@@ -1055,8 +1094,10 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
         DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
             self.testPending = false
             // 세션을 보고 있었다면 알림을 눌렀을 때 그 세션으로 돌아오는지도 확인할 수 있다
-            Notifier.shared.post(title: "작업 완료", subtitle: "알림 테스트" + (tab.map { " · \($0.displayName)" } ?? ""),
-                                 body: "누르면 이 세션으로 이동해요", tabId: tab?.id)
+            // 실제 알림과 같은 모양으로: 제목에 세션 이름, 부제목에 마지막 요청
+            Notifier.shared.post(title: "✅ 작업 완료 · " + (tab?.displayName ?? "알림 테스트"),
+                                 subtitle: tab.flatMap { self.promptLine($0) } ?? "💬 알림 테스트",
+                                 body: "🤖 알림 테스트예요. 누르면 이 세션으로 이동해요", tabId: tab?.id)
             // 실제와 같게: 세션을 골라 두고 테스트했으면 그 세션의 '완료'로 센다 (그 세션에 들어가면 지워짐)
             if !NSApp.isActive {
                 if let tab { tab.unread = true } else { self.testBadge = true }

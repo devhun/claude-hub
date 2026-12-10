@@ -80,6 +80,9 @@ enum HookEntry {
         }
 
         var info: [String: String] = ["event": event, "sessionId": sid]
+        // 알림 문구용: 보낸 요청과 Claude 의 마지막 답변 (알림에는 앞부분만 쓰므로 잘라서 넘긴다)
+        if event == "UserPromptSubmit", let p = obj["prompt"] as? String { info["prompt"] = String(p.prefix(500)) }
+        if event == "Stop", let m = obj["last_assistant_message"] as? String { info["reply"] = String(m.prefix(1000)) }
         if let notificationType { info["notificationType"] = notificationType }
         if let message { info["message"] = message }
         if let tabId { info["tabId"] = tabId }
