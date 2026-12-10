@@ -27,7 +27,7 @@ final class SessionTab: ObservableObject, Identifiable {
         self.id = id
         self.sessionId = sessionId
         self.cwd = cwd
-        terminal = LocalProcessTerminalView(frame: NSRect(x: 0, y: 0, width: 900, height: 600))
+        terminal = HubTerminalView(frame: NSRect(x: 0, y: 0, width: 900, height: 600))
         Theme.apply(terminal)
     }
 
