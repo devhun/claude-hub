@@ -20,6 +20,8 @@
     <string>0</string>
     <key>NSAppleEventsUsageDescription</key>
     <string>세션 폴더를 Finder 새 창으로 열 때 사용합니다.</string>
+    <key>NSUserNotificationAlertStyle</key>
+    <string>alert</string>
     <key>LSMinimumSystemVersion</key>
     <string>13.0</string>
 </dict>

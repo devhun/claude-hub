@@ -7,6 +7,7 @@ import AppKit
 ///   cmd=select id=<선택값>     사이드바 선택 (탭 id 등)
 ///   cmd=filter id=<프로필|all> 사이드바 프로필 탭
 ///   cmd=settings               설정 창 열기
+///   cmd=scroll title=<제목> to=<top|bottom|0~1>  창 안의 목록을 스크롤
 ///   cmd=quit                   앱 종료
 /// 명령을 처리하면 snapshots/last.txt 에 결과를 한 줄 남긴다
 enum Control {
@@ -48,6 +49,9 @@ enum Control {
             // 사이드바 프로필 탭 (id=all 이면 전체)
             model.profileFilter = info["id"] == "all" ? nil : info["id"]
             report("filter \(model.profileFilter ?? "all")")
+        case "scroll":
+            // 제목에 title 이 들어간 창의 스크롤 위치를 to 로 옮긴다 (top·bottom 또는 0~1)
+            report(scroll(title: info["title"] ?? "", to: info["to"] ?? "bottom"))
         case "quit":
             report("quit")
             NSApp.terminate(nil)
@@ -58,6 +62,24 @@ enum Control {
 
     static func report(_ line: String) {
         try? (line + "\n").write(to: dir.appendingPathComponent("last.txt"), atomically: true, encoding: .utf8)
+    }
+
+    @MainActor
+    private static func scroll(title: String, to: String) -> String {
+        guard let w = NSApp.windows.first(where: { $0.isVisible && $0.title.contains(title) }) else { return "scroll 창 없음" }
+        func find(_ v: NSView) -> NSScrollView? {
+            if let s = v as? NSScrollView, let doc = s.documentView, doc.frame.height > s.contentSize.height { return s }
+            for sub in v.subviews { if let s = find(sub) { return s } }
+            return nil
+        }
+        guard let sv = w.contentView.flatMap(find), let doc = sv.documentView else { return "scroll 대상 없음" }
+        let fraction = to == "top" ? 0 : to == "bottom" ? 1 : min(max(Double(to) ?? 1, 0), 1)
+        let range = doc.frame.height - sv.contentSize.height
+        // 뒤집힌 좌표계면 위가 0, 아니면 아래가 0
+        let y = doc.isFlipped ? range * fraction : range * (1 - fraction)
+        sv.contentView.scroll(to: NSPoint(x: 0, y: y))
+        sv.reflectScrolledClipView(sv.contentView)
+        return "scroll \(w.title) \(to)"
     }
 
     /// 보이는 앱 창을 하나씩 PNG 로 저장한다. 자기 창만 찍으므로 화면 기록 권한이 필요 없다

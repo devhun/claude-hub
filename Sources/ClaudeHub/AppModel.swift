@@ -14,6 +14,8 @@ final class SessionTab: ObservableObject, Identifiable {
     @Published var running = false
     @Published var activity: Activity = .idle
     @Published var waitingMessage: String?
+    /// 보고 있지 않을 때 작업을 마치고 입력을 기다림 (탭을 보면 지워짐)
+    @Published var unread = false
     /// 종료된 경우 사유
     @Published var ended: SessionState?
     @Published var remote = false
@@ -63,6 +65,7 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
             guard selectedId != oldValue else { return }
             // 세션을 고르면 그 세션 프로필의 마지막 선택으로 기억한다
             if let s = selectedId, !s.hasPrefix("profile:"), let pid = profileId(of: s) { selectionByProfile[pid] = s }
+            markSelectedRead()
             save(); focusSelected()
         }
     }
@@ -188,6 +191,8 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
     nonisolated static func externalTag(_ sid: String) -> String { "ext:" + sid }
     nonisolated static func recentTag(_ sid: String) -> String { "past:" + sid }
     var waitingCount: Int { tabs.filter { $0.running && $0.activity == .waiting }.count }
+    /// 독 배지 숫자: 권한 요청 등으로 멈춘 세션 + 보지 않는 사이 작업을 마치고 입력을 기다리는 세션
+    var attentionCount: Int { tabs.filter { $0.running && ($0.activity == .waiting || $0.unread) }.count }
     var hasRunning: Bool { tabs.contains { $0.running } }
 
     private let defaults = UserDefaults.standard
@@ -214,20 +219,26 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
     // MARK: - 시작
 
     func bootstrap() {
+        // 실행 중인 번들을 Launch Services 에 등록해 둔다. zip·DMG 로 받아 옮겨 설치했을 때도
+        // 알림·독 아이콘이 지금 이 번들(아이콘 포함)을 가리키게 한다
+        if Bundle.main.bundlePath.hasSuffix(".app"), !Paths.isTest {
+            LSRegisterURL(Bundle.main.bundleURL as CFURL, true)
+        }
+        if !Paths.isTest { Notifier.shared.clearStaleIfBuildChanged() }
         Control.start(self)
         Notifier.shared.setup { [weak self] tabId in
             if tabId == UpdateController.notificationTarget {
                 UpdateController.shared.promptInstall()
                 return
             }
-            self?.selectedId = tabId
-            NSApp.activate(ignoringOtherApps: true)
+            self?.focus(tabId: tabId)
         }
         UpdateController.shared.start()
         NotificationCenter.default.addObserver(
             forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
+                self?.markSelectedRead()
                 // 터미널에서 따로 로그인·로그아웃했을 수 있으니 앱으로 돌아올 때 다시 확인한다
                 self?.refreshAuth()
             }
@@ -338,6 +349,12 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
             selectedId = visibleTabs.first?.id
         }
         save()
+        restored = true
+        // 꺼져 있을 때 알림을 눌러 켜졌으면, 세션을 다 복원한 뒤 그 세션으로 간다
+        if let id = pendingFocus {
+            pendingFocus = nil
+            focus(tabId: id)
+        }
     }
 
     // MARK: - 훅
@@ -909,6 +926,13 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
 
         // 지금 보고 있는 탭이면 알리지 않는다
         let watching = NSApp.isActive && selectedId == tab.id
+        // 보지 않는 사이 작업을 마쳤으면 독 배지에 센다. 다시 일을 시작하면 지운다
+        switch event {
+        case "Stop" where !watching: tab.unread = true
+        case "UserPromptSubmit", "SessionStart", "SessionEnd": tab.unread = false
+        default: break
+        }
+        updateBadge()
         guard !watching else { return }
         switch event {
         case "Stop" where notifyDone:
@@ -991,8 +1015,66 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
         }
     }
 
+    /// 알림을 눌렀을 때: 그 세션 탭으로 가고 창을 앞으로 가져온다
+    func focus(tabId: String) {
+        // 앱이 막 켜져 아직 세션을 복원하기 전이면 복원 뒤로 미룬다
+        guard restored else {
+            pendingFocus = tabId
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+        if let tab = tabs.first(where: { $0.id == tabId }) {
+            // 다른 프로필만 보고 있으면 그 세션의 프로필로 바꿔야 사이드바에 보인다
+            if let f = profileFilter, f != tab.profileId { profileFilter = tab.profileId }
+            selectedId = tab.id
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        // 최소화했거나 다른 창 뒤에 있으면 메인 창을 앞으로
+        if let w = NSApp.windows.first(where: { $0.canBecomeMain }) {
+            if w.isMiniaturized { w.deminiaturize(nil) }
+            w.makeKeyAndOrderFront(nil)
+        }
+    }
+
+    /// 저장된 세션 목록을 복원했는지
+    private var restored = false
+    /// 복원 전에 알림을 눌러 들어온 세션 탭 ID
+    private var pendingFocus: String?
+
+    // MARK: 알림·배지 테스트
+
+    @Published private(set) var testPending = false
+    /// 테스트 배지를 띄운 상태 (앱으로 돌아오면 지움)
+    private var testBadge = false
+
+    /// 5초 뒤 실제와 같은 경로로 알림을 보내고 독 배지를 붙인다
+    func testNotification() {
+        testPending = true
+        // 누른 순간 보고 있던 세션으로 보낸다 (5초 사이에 다른 세션으로 옮겨도)
+        let tab = selected
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+            self.testPending = false
+            // 세션을 보고 있었다면 알림을 눌렀을 때 그 세션으로 돌아오는지도 확인할 수 있다
+            Notifier.shared.post(title: "작업 완료", subtitle: "알림 테스트" + (tab.map { " · \($0.displayName)" } ?? ""),
+                                 body: "누르면 이 세션으로 이동해요", tabId: tab?.id)
+            // 실제와 같게: 세션을 골라 두고 테스트했으면 그 세션의 '완료'로 센다 (그 세션에 들어가면 지워짐)
+            if !NSApp.isActive {
+                if let tab { tab.unread = true } else { self.testBadge = true }
+            }
+            self.updateBadge()
+        }
+    }
+
+    /// 보고 있는 탭의 '작업 완료' 표시를 지운다
+    func markSelectedRead() {
+        if testBadge { testBadge = false; updateBadge() }
+        guard NSApp.isActive, let t = selected, t.unread else { return }
+        t.unread = false
+        updateBadge()
+    }
+
     private func updateBadge() {
-        let n = waitingCount
+        let n = attentionCount + (testBadge ? 1 : 0)
         NSApp.dockTile.badgeLabel = n > 0 ? "\(n)" : nil
         objectWillChange.send()
     }

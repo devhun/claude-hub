@@ -501,7 +501,7 @@ private struct SessionRow: View {
         switch tab.activity {
         case .waiting: return .orange
         case .working: return .green
-        case .idle: return .gray
+        case .idle: return tab.unread ? .blue : .gray
         }
     }
 
@@ -510,7 +510,7 @@ private struct SessionRow: View {
         switch tab.activity {
         case .waiting: return "입력 필요"
         case .working: return "작업 중"
-        case .idle: return ""
+        case .idle: return tab.unread ? "완료" : ""
         }
     }
 }
@@ -1007,6 +1007,29 @@ private struct UpdateBanner: View {
 
 // MARK: - 설정
 
+/// 시스템 설정에 저장된 이 앱의 알림 상태. 배지·배너가 꺼져 있으면 독 배지와 알림이 안 보인다
+private struct NotificationStatusRow: View {
+    @State private var text = "확인 중…"
+
+    var body: some View {
+        HStack {
+            Text("시스템 알림 설정").foregroundStyle(.secondary)
+            Text(text).font(.callout)
+            Spacer()
+            Button("시스템 설정 열기") {
+                let id = Bundle.main.bundleIdentifier ?? "kr.huns.claudehub"
+                if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=\(id)") {
+                    NSWorkspace.shared.open(url)
+                }
+            }
+        }
+        .task { refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in refresh() }
+    }
+
+    private func refresh() { Notifier.shared.describeSettings { text = $0 } }
+}
+
 struct SettingsView: View {
     @EnvironmentObject var model: AppModel
     @EnvironmentObject var updates: UpdateController
@@ -1018,6 +1041,13 @@ struct SettingsView: View {
                 Toggle("작업 완료 알림", isOn: $model.notifyDone)
                 Toggle("입력 필요 알림", isOn: $model.notifyWaiting)
                 Text("보고 있는 세션의 알림은 띄우지 않아요.").font(.caption).foregroundStyle(.secondary)
+                NotificationStatusRow()
+                HStack {
+                    Button(model.testPending ? "5초 뒤 보냄…" : "알림·배지 테스트") { model.testNotification() }
+                        .disabled(model.testPending)
+                    Text("누르고 다른 앱으로 넘어가면 5초 뒤 알림과 독 배지가 떠요. 배지는 그 세션을 열면 지워져요.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
             Section("새 세션") {
                 Toggle("Remote Control 켜고 시작", isOn: $model.remoteForNew)

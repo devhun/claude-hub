@@ -179,6 +179,8 @@ final class Updater: NSObject, URLSessionTaskDelegate {
         fi
         rm -rf "$stage"
         /usr/bin/xattr -dr com.apple.quarantine "$dest" 2>/dev/null
+        # 교체한 번들을 Launch Services 에 다시 등록해 알림·독 아이콘이 새 번들을 가리키게 한다
+        /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$dest" 2>/dev/null
         /usr/bin/open "$dest"
         """
         let p = Process()

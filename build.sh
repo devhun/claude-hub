@@ -44,6 +44,11 @@ if [[ "${1:-}" == "--install" ]]; then
     fi
     rm -rf "/Applications/Claude Hub.app"
     cp -R "$APP" /Applications/
+    # 알림·독에 앱 아이콘이 나오도록 설치한 번들만 Launch Services 에 등록해 둔다
+    # (같은 번들 ID 의 빌드 사본이 등록돼 있으면 알림 센터가 그쪽을 집어 아이콘이 빠질 수 있다)
+    LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+    "$LSREGISTER" -u "$PWD/$APP" >/dev/null 2>&1 || true
+    "$LSREGISTER" -f "/Applications/Claude Hub.app" >/dev/null 2>&1 || true
     open "/Applications/Claude Hub.app"
     echo "설치 완료: /Applications/Claude Hub.app"
 fi
