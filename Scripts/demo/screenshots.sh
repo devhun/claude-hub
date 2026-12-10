@@ -17,11 +17,13 @@ shot() { # shot <이름> <창 번호> <저장할 파일> : 창 번호 0 = 메인
 }
 trap 'c cmd=quit || true' EXIT
 sleep 2
-c cmd=resize w=1440 h=880; sleep 2
+c cmd=resize w=1440 h=880; sleep 4
 c cmd=select id=T1; sleep 1.5; shot main 0 main.png
 c cmd=select id=T3; sleep 1.5; shot perm 0 permission.png
 c cmd=select id=T5; c cmd=branch id=T5 dir="$P/shop-web"; sleep 3; shot gittab 0 git-tab.png
 c cmd=pane id=T5 git=0; c cmd=select id=T1; sleep 1
+c cmd=select id=history:all:default; sleep 2; shot history 0 history.png
+c cmd=select id=T1; sleep 1
 c cmd=git dir="$P/shop-web" tab=log; sleep 2.5
 c cmd=resize title=shop-web w=1440 h=880; sleep 1.5; shot gitlog last git-log.png
 c cmd=git dir="$P/shop-web" tab=changes; sleep 2

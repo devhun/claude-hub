@@ -58,6 +58,9 @@ for p in api-server design-system docs-site libs/ui-kit libs/utils; do
 done
 cd "$H/projects/api-server" && echo "// TODO" >> handler.go
 
+# 최근 세션 / 전체 세션 화면용 지난 대화 기록
+python3 "$DEMO/history.py" "$H" >/dev/null
+
 cat > "$D/profiles.json" <<J
 [{"id":"work","name":"회사","configDir":"$H/.claude-profiles/work"}]
 J
