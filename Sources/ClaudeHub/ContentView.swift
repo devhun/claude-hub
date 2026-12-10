@@ -355,12 +355,19 @@ private struct ProfileBar: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 4) {
-                    chip("전체", id: nil)
-                    ForEach(model.profiles) { p in chip(p.name, id: p.id) }
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 4) {
+                        chip("전체", id: nil)
+                        ForEach(model.profiles) { p in chip(p.name, id: p.id) }
+                    }
+                    .padding(.vertical, 2)
                 }
-                .padding(.vertical, 2)
+                // 프로필을 추가하거나 다른 곳(트리·알림)에서 프로필이 바뀌면 선택된 칩이 보이게 스크롤한다.
+                // 새 칩은 이번 갱신에 막 생기므로 그려진 뒤에 옮긴다
+                .onAppear { reveal(proxy, animated: false) }
+                .onChange(of: model.profileFilter) { _ in reveal(proxy) }
+                .onChange(of: model.profiles.map(\.id)) { _ in reveal(proxy) }
             }
 
             Button { managing.toggle() } label: {
@@ -384,6 +391,19 @@ private struct ProfileBar: View {
         .sheet(isPresented: $adding) { AddProfileSheet().environmentObject(model) }
     }
 
+    private static let allChipId = "chip:all"
+
+    private func reveal(_ proxy: ScrollViewProxy, animated: Bool = true) {
+        let target = model.profileFilter.map { "chip:" + $0 } ?? Self.allChipId
+        DispatchQueue.main.async {
+            if animated {
+                withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(target, anchor: .center) }
+            } else {
+                proxy.scrollTo(target, anchor: .center)
+            }
+        }
+    }
+
     private func chip(_ title: String, id: String?) -> some View {
         let on = model.profileFilter == id
         return Button { model.profileFilter = id } label: {
@@ -395,6 +415,7 @@ private struct ProfileBar: View {
                 .foregroundStyle(on ? SwiftUI.Color.white : SwiftUI.Color.primary)
         }
         .buttonStyle(.plain)
+        .id(id.map { "chip:" + $0 } ?? Self.allChipId)
     }
 }
 
