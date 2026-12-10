@@ -510,6 +510,18 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
         return errors
     }
 
+    /// 프로필 이름을 바꾼다 (Default 포함, 폴더는 그대로). 안 되면 이유를 돌려준다
+    func renameProfile(_ id: String, to newName: String) -> String? {
+        let name = newName.trimmingCharacters(in: .whitespaces)
+        guard let i = profiles.firstIndex(where: { $0.id == id }) else { return "프로필을 찾지 못했어요" }
+        guard !name.isEmpty else { return "이름을 입력하세요" }
+        if profiles.contains(where: { $0.id != id && $0.name == name }) { return "같은 이름의 프로필이 있어요" }
+        guard profiles[i].name != name else { return nil }
+        profiles[i].name = name
+        ProfileStore.save(profiles)
+        return nil
+    }
+
     /// 프로필 순서를 바꾼다: id 프로필을 target 자리로 옮긴다 (Default 는 맨 앞 고정)
     func moveProfile(_ id: String, to target: String) {
         guard id != Profile.defaultId, id != target,

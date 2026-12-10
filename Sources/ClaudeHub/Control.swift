@@ -36,6 +36,9 @@ enum Control {
             // 끌어서 놓기와 같은 순서 변경 (id 를 to 자리로)
             model.moveProfile(info["id"] ?? "", to: info["to"] ?? "")
             report("profiles " + model.profiles.map(\.id).joined(separator: ","))
+        case "rename-profile":
+            let e = model.renameProfile(info["id"] ?? "", to: info["name"] ?? "")
+            report(e ?? ("profiles " + model.profiles.map(\.name).joined(separator: ",")))
         case "move-tabs":
             // 일부 탭의 새 순서 (ids=a,b,c)
             model.reorderTabs((info["ids"] ?? "").split(separator: ",").map(String.init))
@@ -53,6 +56,12 @@ enum Control {
             } else {
                 report("settings 메뉴 없음")
             }
+        case "close":
+            // 제목에 title 이 들어간 창을 닫는다 (설정 창 다시 열기 확인용)
+            let t = info["title"] ?? ""
+            let list = NSApp.windows.filter { $0.isVisible && $0.title.contains(t) }
+            list.forEach { $0.performClose(nil) }
+            report("close \(list.count)")
         case "filter":
             // 사이드바 프로필 탭 (id=all 이면 전체)
             model.profileFilter = info["id"] == "all" ? nil : info["id"]

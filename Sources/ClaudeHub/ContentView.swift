@@ -1187,6 +1187,7 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
+        .background(ClearInitialFocus())
         .frame(width: 520)
         .padding(.vertical, 8)
     }

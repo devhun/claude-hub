@@ -267,7 +267,7 @@ struct ProfileSettingsSection: View {
         Section("프로필") {
             ProfileReorderRows { p in ProfileRow(profile: p) }
             Button("프로필 추가…") { adding = true }
-            Text("프로필마다 설정 폴더(CLAUDE_CONFIG_DIR)와 로그인이 따로예요. Default 는 항상 ~/.claude 를 써요.\n왼쪽 손잡이(≡)를 끌어 순서를 바꿀 수 있어요. Default 는 맨 앞에 고정돼요.")
+            Text("프로필마다 설정 폴더(CLAUDE_CONFIG_DIR)와 로그인이 따로예요. 맨 위 기본 프로필은 항상 ~/.claude 를 쓰고 맨 앞에 고정돼요.\n왼쪽 손잡이(≡)를 끌어 순서를, 연필 버튼으로 이름을 바꿀 수 있어요 (폴더는 그대로).")
                 .font(.caption).foregroundStyle(.secondary)
         }
         .sheet(isPresented: $adding) { AddProfileSheet().environmentObject(model) }
@@ -282,13 +282,47 @@ struct ProfileRow: View {
     let profile: Profile
     /// 버튼을 누르기 전에 할 일 (팝오버 닫기 등)
     var beforeAction: () -> Void = {}
+    /// 이름 바꾸는 중이면 입력 중인 이름
+    @State private var draft: String?
+    @State private var error: String?
+    @FocusState private var focused: Bool
 
     var body: some View {
         let p = profile
         HStack {
             VStack(alignment: .leading, spacing: 1) {
-                Text(p.name)
-                Text(shortPath(p.configDir)).font(.caption).foregroundStyle(.secondary)
+                if let d = draft {
+                    TextField("프로필 이름", text: Binding(get: { d }, set: { draft = $0; error = nil }))
+                        .textFieldStyle(.roundedBorder)
+                        .labelsHidden()
+                        .frame(maxWidth: 200)
+                        .focused($focused)
+                        .onSubmit(commit)
+                        .onExitCommand { draft = nil; error = nil }
+                        // 다른 곳을 누르면 저장해 보고, 안 되는 이름이면 취소한다
+                        .onChange(of: focused) { f in
+                            guard !f, let d = draft else { return }
+                            _ = model.renameProfile(p.id, to: d)
+                            draft = nil; error = nil
+                        }
+                    if let error { Text(error).font(.caption).foregroundStyle(.red) }
+                } else {
+                    HStack(spacing: 2) {
+                        // 이름을 두 번 눌러도 바꿀 수 있다
+                        Text(p.name).onTapGesture(count: 2, perform: startRename)
+                        Button(action: startRename) {
+                            Image(systemName: "pencil")
+                                .font(.body)
+                                // 눌리는 영역을 아이콘보다 넉넉하게
+                                .frame(width: 24, height: 22)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(.secondary)
+                        .help("이름 바꾸기 (설정 폴더는 그대로). 이름을 두 번 눌러도 돼요\nEnter 로 저장, Esc 로 취소")
+                    }
+                    Text(shortPath(p.configDir)).font(.caption).foregroundStyle(.secondary)
+                }
             }
             Spacer(minLength: 12)
             AuthBadge(status: model.authStatus[p.id])
@@ -303,6 +337,22 @@ struct ProfileRow: View {
             } else {
                 Button("삭제", role: .destructive) { beforeAction(); model.deleteProfile(p) }
             }
+        }
+    }
+
+    private func startRename() {
+        draft = profile.name
+        DispatchQueue.main.async { focused = true }
+    }
+
+    private func commit() {
+        guard let d = draft else { return }
+        if let e = model.renameProfile(profile.id, to: d) {
+            error = e
+            DispatchQueue.main.async { focused = true }
+        } else {
+            draft = nil
+            error = nil
         }
     }
 }
@@ -331,6 +381,7 @@ struct ProfileManagerPopover: View {
             .padding(.horizontal, 14).padding(.vertical, 10)
         }
         .frame(minWidth: 460)
+        .background(ClearInitialFocus())
         .task { model.refreshAuth() }
     }
 }
@@ -377,6 +428,39 @@ struct ProfileReorderRows<Row: View>: View {
             dragging = nil
             return true
         }
+    }
+}
+
+/// 창·팝오버가 처음 열릴 때 첫 버튼에 키보드 포커스가 가서 파란 테두리가 생기지 않게 포커스를 비운다
+/// (Tab 을 누르면 키보드 이동은 그대로 된다)
+struct ClearInitialFocus: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView { View() }
+    func updateNSView(_ nsView: NSView, context: Context) {}
+
+    final class View: NSView {
+        private var observers: [NSObjectProtocol] = []
+        /// 창을 닫았다가 다시 열었는지 (설정 창은 닫아도 화면을 버리지 않고 재사용한다)
+        private var reopened = false
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            observers.forEach(NotificationCenter.default.removeObserver)
+            observers = []
+            guard let w = window else { return }
+            DispatchQueue.main.async { w.makeFirstResponder(nil) }
+            let nc = NotificationCenter.default
+            observers.append(nc.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) { [weak self] _ in
+                self?.reopened = true
+            })
+            // 다시 열린 직후에만 비운다 (앱 전환 등으로 다시 키 창이 될 때는 입력 중인 칸의 포커스를 지키도록 그대로 둔다)
+            observers.append(nc.addObserver(forName: NSWindow.didBecomeKeyNotification, object: w, queue: .main) { [weak self, weak w] _ in
+                guard let self, self.reopened else { return }
+                self.reopened = false
+                DispatchQueue.main.async { w?.makeFirstResponder(nil) }
+            })
+        }
+
+        deinit { observers.forEach(NotificationCenter.default.removeObserver) }
     }
 }
 

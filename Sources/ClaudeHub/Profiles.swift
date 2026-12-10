@@ -67,17 +67,22 @@ enum ProfileStore {
     /// Default 가 항상 맨 앞에 온다
     static func load() -> [Profile] {
         var list: [Profile] = []
+        var defaultProfile = Profile.defaultProfile
         if let data = try? Data(contentsOf: url), let saved = try? JSONDecoder().decode([Profile].self, from: data) {
             list = saved.filter { !$0.isDefault }
+            // Default 는 이름만 바꿀 수 있다 (폴더는 항상 ~/.claude)
+            if let d = saved.first(where: \.isDefault), !d.name.isEmpty { defaultProfile.name = d.name }
         }
-        return [Profile.defaultProfile] + list
+        return [defaultProfile] + list
     }
 
+    /// Default 는 이름을 바꿨을 때만 남긴다 (예전 버전은 Default 항목을 무시하므로 호환됨)
     static func save(_ profiles: [Profile]) {
         try? FileManager.default.createDirectory(at: Paths.supportDir, withIntermediateDirectories: true)
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-        if let data = try? enc.encode(profiles.filter { !$0.isDefault }) { atomicWrite(data, to: url) }
+        let list = profiles.filter { !$0.isDefault || $0.name != Profile.defaultProfile.name }
+        if let data = try? enc.encode(list) { atomicWrite(data, to: url) }
     }
 
     /// ~/.claude-profiles 안에서 아직 등록되지 않은 폴더 (삭제했던 프로필 등)
