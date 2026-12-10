@@ -18,16 +18,22 @@ enum HookInstaller {
     }
 
     /// events 가 비어 있으면 앱의 훅을 모두 제거한다
-    static func sync(command: String, events: [String]) -> Result {
-        let url = Paths.claudeSettings.resolvingSymlinksInPath()
+    static func sync(command: String, events: [String], settings: URL = Paths.claudeSettings) -> Result {
+        transform(settings: settings, script: script, function: "syncHooks",
+                  arguments: [command, events, Const.hookFlag])
+    }
+
+    /// settings.json 을 JS 함수 function(text, ...arguments) → { changed, text } 로 고쳐 쓴다
+    static func transform(settings: URL, script: String, function: String, arguments: [Any]) -> Result {
+        let url = settings.resolvingSymlinksInPath()
         let original = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
 
         guard let ctx = JSContext() else { return .failed("JSContext 생성 실패") }
         var jsError: String?
         ctx.exceptionHandler = { _, ex in jsError = ex?.toString() }
         ctx.evaluateScript(script)
-        let fn = ctx.objectForKeyedSubscript("syncHooks")
-        let out = fn?.call(withArguments: [original, command, events, Const.hookFlag])
+        let fn = ctx.objectForKeyedSubscript(function)
+        let out = fn?.call(withArguments: [original] + arguments)
         if let jsError { return .failed("settings.json 처리 실패: \(jsError)") }
         guard
             let changed = out?.objectForKeyedSubscript("changed")?.toBool(),

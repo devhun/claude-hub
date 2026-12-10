@@ -20,13 +20,16 @@ final class SessionTab: ObservableObject, Identifiable {
     /// 마지막으로 실행 중일 때 Remote Control 이 켜져 있었는지 (종료 후에도 유지)
     var wantRemote = false
     var launchedAt = Date()
+    /// 이 세션이 쓰는 프로필
+    let profileId: String
     @Published var startError: String?
     let terminal: LocalProcessTerminalView
 
-    init(id: String = UUID().uuidString, sessionId: String, cwd: String) {
+    init(id: String = UUID().uuidString, sessionId: String, cwd: String, profileId: String = Profile.defaultId) {
         self.id = id
         self.sessionId = sessionId
         self.cwd = cwd
+        self.profileId = profileId
         terminal = HubTerminalView(frame: NSRect(x: 0, y: 0, width: 900, height: 600))
         Theme.apply(terminal)
     }
@@ -56,9 +59,20 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
 
     @Published private(set) var tabs: [SessionTab] = []
     @Published var selectedId: String? {
-        didSet { if selectedId != oldValue { save(); focusSelected() } }
+        didSet {
+            guard selectedId != oldValue else { return }
+            // 세션을 고르면 그 세션 프로필의 마지막 선택으로 기억한다
+            if let s = selectedId, !s.hasPrefix("profile:"), let pid = profileId(of: s) { selectionByProfile[pid] = s }
+            save(); focusSelected()
+        }
     }
-    @Published private(set) var recentDirs: [String] = []
+    /// 프로필 탭마다 마지막으로 고른 항목
+    private var selectionByProfile: [String: String] = [:]
+    /// 프로필별 최근 폴더
+    @Published private(set) var recentDirsByProfile: [String: [String]] = [:]
+    /// 새 세션을 만들 프로필의 최근 폴더
+    var recentDirs: [String] { recentDirs(for: newSessionProfile.id) }
+    func recentDirs(for profileId: String) -> [String] { recentDirsByProfile[profileId] ?? [] }
     @Published private(set) var hookStatus = "확인 중…"
     @Published private(set) var ready = false
     /// claude 설치 중이면 설치 터미널
@@ -73,6 +87,46 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
     @Published private(set) var externalTitles: [String: String] = [:]
     /// 창 아래에 잠깐 띄우는 안내
     @Published private(set) var toast: Toast?
+    /// 프로필 목록 (Default 가 항상 맨 앞)
+    @Published private(set) var profiles: [Profile] = ProfileStore.load()
+    /// 프로필별 로그인 상태 (확인 전이면 값 없음)
+    @Published private(set) var authStatus: [String: AuthStatus] = [:]
+    /// 사이드바에서 보는 프로필 (nil = 전체)
+    @Published var profileFilter: String? {
+        didSet {
+            guard profileFilter != oldValue else { return }
+            switchSelection(from: oldValue, to: profileFilter)
+            save()
+        }
+    }
+
+    /// 프로필 탭을 바꿀 때 화면 유지·복원
+    /// - 프로필 탭: 그 프로필에서 마지막으로 고른 세션. 없으면 그 프로필의 빈 화면
+    /// - 전체 탭: 방금 보던 프로필의 화면을 그대로 둔다 (빈 화면이었으면 트리의 그 프로필 줄)
+    private func switchSelection(from old: String?, to new: String?) {
+        guard let new else {
+            if selectedId == nil, let old { selectedId = Self.profileTag(old) }
+            return
+        }
+        if let s = selectedId, !s.hasPrefix("profile:"), profileId(of: s) == new { return }
+        if let saved = selectionByProfile[new], profileId(of: saved) == new {
+            selectedId = saved
+        } else {
+            selectedId = nil
+        }
+    }
+
+    /// 선택 항목(탭·다른 터미널 세션·최근 세션·트리의 프로필 줄)이 속한 프로필. 없어진 항목이면 nil
+    func profileId(of selection: String) -> String? {
+        if let t = tabs.first(where: { $0.id == selection }) { return t.profileId }
+        if let e = external.first(where: { Self.externalTag($0.sessionId) == selection }) { return e.profileId }
+        if let r = recent.first(where: { Self.recentTag($0.sessionId) == selection }) { return r.profileId }
+        if selection.hasPrefix("profile:") {
+            let id = selection.dropFirst("profile:".count).split(separator: "#").first.map(String.init) ?? ""
+            return profiles.contains { $0.id == id } ? id : nil
+        }
+        return nil
+    }
 
     @Published var notifyDone: Bool { didSet { defaults.set(notifyDone, forKey: "notifyDone") } }
     @Published var notifyWaiting: Bool { didSet { defaults.set(notifyWaiting, forKey: "notifyWaiting") } }
@@ -91,10 +145,36 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
     }
 
     var selected: SessionTab? { tabs.first { $0.id == selectedId } }
+
+    /// 트리의 프로필·그룹 줄 선택 표식 ("profile:<id>" 또는 "profile:<id>#<그룹>")
+    nonisolated static func profileTag(_ id: String, _ part: String? = nil) -> String {
+        "profile:" + id + (part.map { "#" + $0 } ?? "")
+    }
+    /// 트리에서 프로필(또는 그 그룹) 줄을 골랐을 때 그 프로필
+    var selectedProfilePage: Profile? {
+        guard let s = selectedId, s.hasPrefix("profile:") else { return nil }
+        let id = s.dropFirst("profile:".count).split(separator: "#").first.map(String.init) ?? ""
+        return profiles.first { $0.id == id }
+    }
+    func external(for profileId: String) -> [LiveSession] { external.filter { $0.profileId == profileId } }
+
+    // MARK: 프로필별로 거른 목록
+    var visibleTabs: [SessionTab] { tabs.filter { profileFilter == nil || $0.profileId == profileFilter } }
+    var visibleExternal: [LiveSession] { external.filter { profileFilter == nil || $0.profileId == profileFilter } }
+    var visibleRecent: [PastSession] { recent.filter { profileFilter == nil || $0.profileId == profileFilter } }
+    /// 새 세션을 만들 프로필: 특정 프로필을 보고 있으면 그 프로필, 전체 보기면 Default
+    var targetProfile: Profile { profile(profileFilter ?? Profile.defaultId) }
+    /// 툴바 프로필 선택상자에서 고른 프로필. ＋·⌘T 로 만드는 새 세션은 이 프로필로 연다 (기본 Default)
+    @Published var newSessionProfileId: String = Profile.defaultId {
+        didSet { defaults.set(newSessionProfileId, forKey: "newSessionProfile") }
+    }
+    var newSessionProfile: Profile { profile(newSessionProfileId) }
+
+    func profile(_ id: String) -> Profile { profiles.first { $0.id == id } ?? profiles[0] }
     var selectedExternal: LiveSession? { external.first { Self.externalTag($0.sessionId) == selectedId } }
     var selectedRecent: PastSession? { recent.first { Self.recentTag($0.sessionId) == selectedId } }
-    static func externalTag(_ sid: String) -> String { "ext:" + sid }
-    static func recentTag(_ sid: String) -> String { "past:" + sid }
+    nonisolated static func externalTag(_ sid: String) -> String { "ext:" + sid }
+    nonisolated static func recentTag(_ sid: String) -> String { "past:" + sid }
     var waitingCount: Int { tabs.filter { $0.running && $0.activity == .waiting }.count }
     var hasRunning: Bool { tabs.contains { $0.running } }
 
@@ -113,6 +193,9 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
         remoteForNew = defaults.bool(forKey: "remoteForNew")
         launchAtLogin = SMAppService.mainApp.status == .enabled
         super.init()
+        if let id = defaults.string(forKey: "newSessionProfile"), profiles.contains(where: { $0.id == id }) {
+            newSessionProfileId = id
+        }
     }
 
     // MARK: - 시작
@@ -128,6 +211,14 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
             NSApp.activate(ignoringOtherApps: true)
         }
         UpdateController.shared.start()
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                // 터미널에서 따로 로그인·로그아웃했을 수 있으니 앱으로 돌아올 때 다시 확인한다
+                self?.refreshAuth()
+            }
+        }
         DistributedNotificationCenter.default().addObserver(
             forName: Const.eventNotification, object: nil, queue: .main
         ) { [weak self] note in
@@ -150,6 +241,7 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
                     self.installer = nil
                     self.installError = nil
                     self.ensureHooks()
+                    self.refreshAuth()
                     self.restoreWorkspace()
                 } else if askToInstall {
                     self.askToInstallClaude()
@@ -191,9 +283,15 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
 
     private func restoreWorkspace() {
         let ws = Workspace.load()
-        recentDirs = ws.recentDirs
+        recentDirsByProfile = ws.recentDirsByProfile ?? [:]
+        recentDirsByProfile[Profile.defaultId] = ws.recentDirs
+        selectionByProfile = ws.selectionByProfile ?? [:]
+        if let f = ws.profileFilter, profiles.contains(where: { $0.id == f }) { profileFilter = f }
         for s in ws.tabs where s.open {
-            let tab = SessionTab(id: s.id, sessionId: s.sessionId, cwd: s.cwd)
+            // 지워진 프로필의 세션은 복원하지 않는다
+            let pid = s.profileId ?? Profile.defaultId
+            guard profiles.contains(where: { $0.id == pid }) else { continue }
+            let tab = SessionTab(id: s.id, sessionId: s.sessionId, cwd: s.cwd, profileId: pid)
             tab.wantRemote = s.remote ?? false
             tabs.append(tab)
             start(tab)
@@ -201,7 +299,12 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
         // 복원이 끝나기 전에는 저장하지 않는다 (빈 목록으로 덮어쓰지 않도록)
         ready = true
         refreshLive()
-        selectedId = tabs.contains { $0.id == ws.selectedId } ? ws.selectedId : tabs.first?.id
+        if let s = ws.selectedId, tabs.contains(where: { $0.id == s }),
+           profileFilter == nil || profileId(of: s) == profileFilter {
+            selectedId = s
+        } else {
+            selectedId = visibleTabs.first?.id
+        }
         save()
     }
 
@@ -213,44 +316,194 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
         return HookInstaller.command(executable: exe)
     }
 
+    /// 모든 프로필의 settings.json 에 훅을 등록한다
     func ensureHooks() {
         guard let cmd = hookCommand else {
             hookStatus = "개발 실행 중: 훅을 등록하지 않음"
             return
         }
-        switch HookInstaller.sync(command: cmd, events: Const.hookEvents) {
-        case .unchanged: hookStatus = "훅 연결됨"
-        case .updated: hookStatus = "훅 등록함 (새로 여는 세션부터 적용)"
-        case .failed(let msg): hookStatus = "훅 등록 실패: \(msg)"
+        var failed: [String] = []
+        var updated = false
+        for p in profiles {
+            switch HookInstaller.sync(command: cmd, events: Const.hookEvents, settings: p.settingsURL) {
+            case .unchanged: break
+            case .updated: updated = true
+            case .failed(let msg): failed.append("\(p.name): \(msg)")
+            }
+        }
+        if !failed.isEmpty {
+            hookStatus = "훅 등록 실패: " + failed.joined(separator: ", ")
+        } else {
+            hookStatus = updated ? "훅 등록함 (새로 여는 세션부터 적용)" : "훅 연결됨"
         }
     }
 
     func uninstallHooksAndQuit() {
-        if let cmd = hookCommand { _ = HookInstaller.sync(command: cmd, events: []) }
+        for p in profiles { removeHooks(from: p) }
         quitApp()
+    }
+
+    /// 이 앱의 훅을 뺀다
+    private func removeHooks(from profile: Profile) {
+        guard let cmd = hookCommand else { return }
+        _ = HookInstaller.sync(command: cmd, events: [], settings: profile.settingsURL)
+    }
+
+    // MARK: - 프로필
+
+    /// 새 프로필을 만든다. copyFrom 이 있으면 고른 항목을 복사하고 경로를 치환한다.
+    /// 실패한 항목 목록을 돌려준다
+    @discardableResult
+    func createProfile(name: String, copyFrom source: Profile?, options: [CopyOption], login: Bool) -> [String] {
+        let folder = ProfileStore.folderName(for: name, existing: profiles)
+        let dir = ProfileStore.root.appendingPathComponent(folder)
+        let profile = Profile(id: UUID().uuidString.lowercased(), name: name, configDir: dir.path)
+        var errors: [String] = []
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        } catch {
+            return ["폴더를 만들지 못했어요: \(error.localizedDescription)"]
+        }
+        if let source { errors = ProfileCopier.copy(options, from: source, to: profile) }
+        profiles.append(profile)
+        ProfileStore.save(profiles)
+        ensureHooks()
+        profileFilter = profile.id
+        refreshAuth(profile)
+        if login { self.login(profile) }
+        return errors
+    }
+
+    /// 이미 있는 설정 폴더를 프로필로 등록한다 (삭제했던 프로필 되살리기 등). 실패하면 이유를 돌려준다
+    func registerProfile(name: String, folder: URL, login: Bool) -> String? {
+        let path = folder.standardizedFileURL.path
+        if path == Paths.defaultClaudeDir.standardizedFileURL.path { return "Default 프로필 폴더예요" }
+        if profiles.contains(where: { URL(fileURLWithPath: $0.configDir).standardizedFileURL.path == path }) {
+            return "이미 등록된 폴더예요"
+        }
+        let profile = Profile(id: UUID().uuidString.lowercased(), name: name, configDir: path)
+        profiles.append(profile)
+        ProfileStore.save(profiles)
+        ensureHooks()
+        profileFilter = profile.id
+        refreshLive()
+        refreshRecent()
+        refreshAuth(profile)
+        if login { self.login(profile) }
+        return nil
+    }
+
+    /// 로그인 창 (claude auth login 실행 중)
+    @Published private(set) var loginSession: LoginSession?
+
+    /// 프로필에 로그인한다. 세션을 열지 않는 claude auth login 을 써서 폴더 신뢰 확인이 나오지 않는다
+    func login(_ profile: Profile) {
+        let term = LocalProcessTerminalView(frame: NSRect(x: 0, y: 0, width: 760, height: 420))
+        Theme.apply(term)
+        term.processDelegate = self
+        loginSession = LoginSession(profile: profile, terminal: term)
+        var env = claude.environment
+        env.merge(profile.environment) { _, new in new }
+        term.startProcess(
+            executable: claude.claudePath, args: ["auth", "login"],
+            environment: env.map { "\($0.key)=\($0.value)" },
+            execName: "claude", currentDirectory: NSHomeDirectory())
+    }
+
+    /// 프로필 로그인 상태를 백그라운드에서 확인한다 (profile 이 nil 이면 전부)
+    func refreshAuth(_ profile: Profile? = nil) {
+        guard claude.installed else { return }
+        let targets = profile.map { [$0] } ?? profiles
+        let base = claude
+        for p in targets {
+            var env = base.environment
+            env.merge(p.environment) { _, new in new }
+            let id = p.id
+            DispatchQueue.global(qos: .utility).async {
+                let status = AuthStatus.check(claudePath: base.claudePath, environment: env)
+                if status == nil { NSLog("[ClaudeHub] 로그인 상태 확인 실패: \(p.name) (\(base.claudePath))") }
+                DispatchQueue.main.async {
+                    if let status, self.authStatus[id] != status { self.authStatus[id] = status }
+                }
+            }
+        }
+    }
+
+    func closeLogin() {
+        if let t = loginSession?.terminal, t.process.running { t.terminate() }
+        loginSession = nil
+    }
+
+    /// 프로필을 목록에서 지운다 (Default 는 불가). 설정 폴더는 그대로 남긴다
+    func deleteProfile(_ profile: Profile) {
+        guard !profile.isDefault else { return }
+        let mine = tabs.filter { $0.profileId == profile.id }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "‘\(profile.name)’ 프로필을 삭제할까요?"
+        var info = "Claude Hub 목록에서만 지워요. 설정 폴더 \(shortPath(profile.configDir)) 는 그대로 남아요."
+        let running = mine.filter(\.running)
+        if !running.isEmpty { info += "\n\n실행 중인 세션 \(running.count)개를 종료합니다." }
+        alert.informativeText = info
+        alert.addButton(withTitle: "삭제")
+        alert.addButton(withTitle: "취소")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+        for t in mine {
+            if t.running { t.terminal.terminate() }
+            tabs.removeAll { $0.id == t.id }
+        }
+        if let sel = selectedId, !tabs.contains(where: { $0.id == sel }) { selectedId = visibleTabs.first?.id }
+        profiles.removeAll { $0.id == profile.id }
+        if newSessionProfileId == profile.id { newSessionProfileId = Profile.defaultId }
+        ProfileStore.save(profiles)
+        if profileFilter == profile.id { profileFilter = nil }
+        external.removeAll { $0.profileId == profile.id }
+        recent.removeAll { $0.profileId == profile.id }
+        // 남겨 둔 폴더의 settings.json 에서 이 앱의 훅을 뺀다 (앱이 더 이상 그 세션을 보지 않으므로)
+        removeHooks(from: profile)
+        save()
+        updateBadge()
     }
 
     // MARK: - 세션 열기·닫기
 
-    func newSession(in dir: String) {
-        let tab = SessionTab(sessionId: UUID().uuidString.lowercased(), cwd: dir)
+    /// 로그인 안 된 것으로 확인된 프로필 (확인 전이면 false)
+    func needsLogin(_ profile: Profile) -> Bool { authStatus[profile.id]?.loggedIn == false }
+
+    /// 로그인 안 된 프로필이면 새 세션 대신 로그인 창을 띄우고 true
+    private func redirectToLogin(_ p: Profile) -> Bool {
+        guard needsLogin(p) else { return false }
+        showToast(Toast(message: "‘\(p.name)’ 프로필은 로그인한 뒤에 세션을 만들 수 있어요"))
+        login(p)
+        return true
+    }
+
+    func newSession(in dir: String, profile: Profile? = nil) {
+        let p = profile ?? newSessionProfile
+        if redirectToLogin(p) { return }
+        let tab = SessionTab(sessionId: UUID().uuidString.lowercased(), cwd: dir, profileId: p.id)
         tab.wantRemote = remoteForNew
         tabs.append(tab)
-        addRecent(dir)
+        addRecent(dir, profileId: p.id)
         start(tab)
         selectedId = tab.id
         save()
     }
 
-    func chooseFolderAndCreate() {
+    func chooseFolderAndCreate(profile: Profile? = nil) {
+        if redirectToLogin(profile ?? newSessionProfile) { return }
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
         panel.prompt = "여기서 세션 시작"
-        panel.message = "Claude 세션을 시작할 폴더를 고르세요"
-        if let last = recentDirs.first { panel.directoryURL = URL(fileURLWithPath: last) }
-        if panel.runModal() == .OK, let url = panel.url { newSession(in: url.path) }
+        let p = profile ?? newSessionProfile
+        panel.message = profiles.count > 1
+            ? "Claude 세션을 시작할 폴더를 고르세요 (프로필: \(p.name))"
+            : "Claude 세션을 시작할 폴더를 고르세요"
+        if let last = recentDirs(for: p.id).first { panel.directoryURL = URL(fileURLWithPath: last) }
+        if panel.runModal() == .OK, let url = panel.url { newSession(in: url.path, profile: p) }
     }
 
     /// 대화 기록이 있으면 --resume, 없으면 같은 ID 로 새로 시작
@@ -261,10 +514,12 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
             tab.ended = .killed
             return
         }
-        let resume = Transcript.exists(sessionId: tab.sessionId)
+        let profile = profile(tab.profileId)
+        let resume = Transcript.exists(sessionId: tab.sessionId, in: profile.projectsDir)
         var args = resume ? ["--resume", tab.sessionId] : ["--session-id", tab.sessionId]
         if tab.wantRemote { args.append("--remote-control") }
         var env = claude.environment
+        env.merge(profile.environment) { _, new in new }
         env["CLAUDE_HUB_TAB"] = tab.id
 
         tab.startError = nil
@@ -281,22 +536,22 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
     }
 
     /// 지난 대화를 새 탭에서 이어서 연다
-    func resume(sessionId: String, cwd: String, remote: Bool = false) {
+    func resume(sessionId: String, cwd: String, profileId: String = Profile.defaultId, remote: Bool = false) {
         if let t = tabs.first(where: { $0.sessionId == sessionId }) {
             selectedId = t.id
             return
         }
-        let tab = SessionTab(sessionId: sessionId, cwd: cwd)
+        let tab = SessionTab(sessionId: sessionId, cwd: cwd, profileId: profileId)
         tab.wantRemote = remote
         tabs.append(tab)
-        addRecent(cwd)
+        addRecent(cwd, profileId: profileId)
         start(tab)
         recent.removeAll { $0.sessionId == sessionId }
         selectedId = tab.id
         save()
     }
 
-    func resume(_ past: PastSession) { resume(sessionId: past.sessionId, cwd: past.cwd) }
+    func resume(_ past: PastSession) { resume(sessionId: past.sessionId, cwd: past.cwd, profileId: past.profileId) }
 
     /// 다른 터미널에서 실행 중인 세션을 끝내고 앱에서 이어서 연다
     func adopt(_ sessions: [LiveSession]) {
@@ -331,7 +586,7 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
             for s in list {
                 adopting.remove(s.sessionId)
                 external.removeAll { $0.sessionId == s.sessionId }
-                resume(sessionId: s.sessionId, cwd: s.cwd ?? NSHomeDirectory(), remote: s.isRemote)
+                resume(sessionId: s.sessionId, cwd: s.cwd ?? NSHomeDirectory(), profileId: s.profileId, remote: s.isRemote)
             }
         }
         wait()
@@ -361,9 +616,13 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
             tab.terminal.terminate()
         }
         guard let index = tabs.firstIndex(where: { $0.id == tab.id }) else { return }
+        // 같은 프로필 탭 안에서 옆 세션을 고른다
+        let list = visibleTabs
+        let i = list.firstIndex { $0.id == tab.id } ?? 0
         tabs.remove(at: index)
         if selectedId == tab.id {
-            selectedId = tabs.isEmpty ? nil : tabs[min(index, tabs.count - 1)].id
+            let rest = visibleTabs
+            selectedId = rest.isEmpty ? nil : rest[min(i, rest.count - 1)].id
         }
         save()
         updateBadge()
@@ -374,13 +633,15 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
     func reopenSelected() { if let t = selected { reopen(t) } }
 
     func selectOffset(_ offset: Int) {
-        guard !tabs.isEmpty else { return }
-        let i = tabs.firstIndex { $0.id == selectedId } ?? 0
-        selectedId = tabs[(i + offset + tabs.count) % tabs.count].id
+        let list = visibleTabs
+        guard !list.isEmpty else { return }
+        let i = list.firstIndex { $0.id == selectedId } ?? 0
+        selectedId = list[(i + offset + list.count) % list.count].id
     }
 
     func select(index: Int) {
-        if tabs.indices.contains(index) { selectedId = tabs[index].id }
+        let list = visibleTabs
+        if list.indices.contains(index) { selectedId = list[index].id }
     }
 
     private func focusSelected() {
@@ -388,10 +649,11 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
         DispatchQueue.main.async { t.window?.makeFirstResponder(t) }
     }
 
-    private func addRecent(_ dir: String) {
-        recentDirs.removeAll { $0 == dir }
-        recentDirs.insert(dir, at: 0)
-        recentDirs = Array(recentDirs.prefix(10))
+    private func addRecent(_ dir: String, profileId: String) {
+        var list = recentDirs(for: profileId)
+        list.removeAll { $0 == dir }
+        list.insert(dir, at: 0)
+        recentDirsByProfile[profileId] = Array(list.prefix(10))
     }
 
     // MARK: - 종료
@@ -420,10 +682,14 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
         Workspace.save(WorkspaceData(
             tabs: tabs.map {
                 TabState(id: $0.id, sessionId: $0.sessionId, cwd: $0.cwd, open: $0.ended == nil,
-                         remote: $0.wantRemote ? true : nil)
+                         remote: $0.wantRemote ? true : nil,
+                         profileId: $0.profileId == Profile.defaultId ? nil : $0.profileId)
             },
             selectedId: selectedId,
-            recentDirs: recentDirs))
+            recentDirs: recentDirs(for: Profile.defaultId),
+            recentDirsByProfile: recentDirsByProfile.filter { $0.key != Profile.defaultId && !$0.value.isEmpty },
+            profileFilter: profileFilter,
+            selectionByProfile: selectionByProfile.filter { tabs.map(\.id).contains($0.value) }))
     }
 
     // MARK: - 터미널 이벤트
@@ -442,6 +708,16 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
 
     func processTerminated(source: TerminalView, exitCode: Int32?) {
         DispatchQueue.main.async {
+            if let login = self.loginSession, login.terminal === source {
+                if exitCode == 0 {
+                    self.loginSession = nil
+                    self.showToast(Toast(message: "‘\(login.profile.name)’ 프로필에 로그인했어요"))
+                } else {
+                    login.failed = true
+                }
+                self.refreshAuth(login.profile)
+                return
+            }
             if let inst = self.installer, inst === source {
                 if exitCode == 0 {
                     self.resolveClaude(askToInstall: false)
@@ -462,7 +738,7 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
             if tab.ended == .exited || exitCode == 0 {
                 self.showToast(Toast(
                     message: "‘\(tab.displayName)’ 세션을 종료했어요",
-                    sessionId: tab.sessionId, cwd: tab.cwd))
+                    sessionId: tab.sessionId, cwd: tab.cwd, profileId: tab.profileId))
                 self.remove(tab)
                 return
             }
@@ -476,9 +752,7 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
     private func remove(_ tab: SessionTab) {
         guard let index = tabs.firstIndex(where: { $0.id == tab.id }) else { return }
         tabs.remove(at: index)
-        if selectedId == tab.id {
-            selectedId = tabs.isEmpty ? nil : tabs[min(index, tabs.count - 1)].id
-        }
+        if selectedId == tab.id { selectedId = visibleTabs.first?.id }
         save()
         updateBadge()
         refreshRecent()
@@ -542,7 +816,13 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
     /// 앱 밖에서 실행 중인 세션도 같이 찾는다
     private func refreshLive() {
         guard ready else { return }
-        let live = LiveSessions.scan()
+        var live: [String: LiveSession] = [:]
+        for p in profiles {
+            for (sid, var l) in LiveSessions.scan(p.sessionsDir) {
+                l.profileId = p.id
+                live[sid] = l
+            }
+        }
         var remoteChanged = false
         for tab in tabs {
             let l = live[tab.sessionId]
@@ -575,11 +855,17 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
         guard ready else { return }
         lastRecentScan = Date()
         let exclude = Set(tabs.map(\.sessionId)).union(external.map(\.sessionId)).union(adopting)
-        let extIds = external.map(\.sessionId)
+        let ext = external.map { ($0.sessionId, profile($0.profileId).projectsDir) }
+        let roots = profiles.map { ($0.id, $0.projectsDir) }
         DispatchQueue.global(qos: .utility).async {
-            let list = History.recent(excluding: exclude)
+            var list: [PastSession] = []
+            for (pid, root) in roots {
+                list += History.recent(in: root, excluding: exclude).map { var p = $0; p.profileId = pid; return p }
+            }
+            list.sort { $0.modified > $1.modified }
+            list = Array(list.prefix(40))
             var titles: [String: String] = [:]
-            for sid in extIds { titles[sid] = History.title(sessionId: sid) }
+            for (sid, root) in ext { titles[sid] = History.title(sessionId: sid, in: root) }
             DispatchQueue.main.async {
                 if titles != self.externalTitles { self.externalTitles = titles }
                 let mine = Set(self.tabs.map(\.sessionId)).union(self.external.map(\.sessionId))
@@ -596,12 +882,26 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
     }
 }
 
+/// 프로필 로그인 창 상태
+final class LoginSession: ObservableObject, Identifiable {
+    let id = UUID()
+    let profile: Profile
+    let terminal: LocalProcessTerminalView
+    @Published var failed = false
+
+    init(profile: Profile, terminal: LocalProcessTerminalView) {
+        self.profile = profile
+        self.terminal = terminal
+    }
+}
+
 /// 잠깐 띄우는 안내. 세션 정보가 있으면 "다시 열기" 를 보여 준다
 struct Toast: Equatable {
     let id = UUID()
     let message: String
     var sessionId: String?
     var cwd: String?
+    var profileId = Profile.defaultId
 }
 
 /// 앱 종료 요청.

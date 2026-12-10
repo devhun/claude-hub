@@ -24,18 +24,25 @@ struct ContentView: View {
                 ExternalDetail(session: ext)
             } else if let past = model.selectedRecent {
                 RecentDetail(past: past)
+            } else if let p = model.selectedProfilePage {
+                EmptyState(profile: p)
             } else {
-                EmptyState()
+                EmptyState(profile: model.profileFilter.map { model.profile($0) })
             }
         }
         .overlay(alignment: .bottom) { ToastView() }
+        .sheet(item: Binding(get: { model.loginSession }, set: { if $0 == nil { model.closeLogin() } })) { s in
+            LoginSheet(session: s).environmentObject(model)
+        }
         .toolbar {
             ToolbarItem(placement: .primaryAction) { RemoteToggle() }
+            ToolbarItem(placement: .primaryAction) { NewSessionProfilePicker() }
             ToolbarItem(placement: .primaryAction) { NewSessionMenu() }
         }
         .navigationTitle(model.selected?.displayName
             ?? model.selectedExternal.map(model.name)
             ?? model.selectedRecent?.displayName
+            ?? model.selectedProfilePage?.name
             ?? "Claude Hub")
     }
 }
@@ -77,7 +84,7 @@ private struct ToastView: View {
                     if let sid = t.sessionId, let cwd = t.cwd {
                         Button("다시 열기") {
                             model.dismissToast()
-                            model.resume(sessionId: sid, cwd: cwd)
+                            model.resume(sessionId: sid, cwd: cwd, profileId: t.profileId)
                         }
                         .buttonStyle(.link)
                     }
@@ -100,63 +107,297 @@ private struct ToastView: View {
 
 private struct Sidebar: View {
     @EnvironmentObject var model: AppModel
+    /// 트리에서 접힌 그룹 (프로필·다른 터미널은 기본 펼침)
+    @State private var collapsed: Set<String> = []
+    /// 트리에서 펼친 최근 세션 그룹 (기본 접힘)
+    @State private var openRecent: Set<String> = []
+
+    /// 전체 보기이고 프로필이 2개 이상이면 프로필별 트리로 보여 준다
+    private var tree: Bool { model.profileFilter == nil && model.profiles.count > 1 }
 
     var body: some View {
         List(selection: $model.selectedId) {
-            Section("세션") {
-                ForEach(model.tabs) { tab in
-                    SessionRow(tab: tab)
-                        .tag(tab.id)
-                        .contextMenu {
-                            if !tab.running { Button("다시 열기") { model.reopen(tab) } }
-                            Button("Finder 에서 폴더 열기") { openInFinder(tab.cwd) }
-                            Button("세션 ID 복사") { copy(tab.sessionId) }
-                            Divider()
-                            Button("세션 닫기") { model.close(tab) }
-                        }
+            if tree {
+                ForEach(treeNodes) { node in
+                    treeRow(node).tag(node.tag)
                 }
-            }
-            if !model.external.isEmpty {
-                Section {
-                    ForEach(model.external, id: \.sessionId) { s in
-                        ExternalRow(session: s)
-                            .tag(AppModel.externalTag(s.sessionId))
-                            .contextMenu {
-                                Button("앱으로 가져오기") { model.adopt([s]) }
-                                if let cwd = s.cwd { Button("Finder 에서 폴더 열기") { openInFinder(cwd) } }
-                                Button("세션 ID 복사") { copy(s.sessionId) }
-                            }
-                    }
-                } header: {
-                    HStack {
-                        Text("다른 터미널에서 실행 중")
-                        Spacer()
-                        Button("모두 가져오기") { model.adopt(model.external) }
-                            .buttonStyle(.borderless).font(.caption)
-                    }
-                }
-            }
-            if !model.recent.isEmpty {
-                Section("최근 세션") {
-                    ForEach(model.recent) { p in
-                        RecentRow(past: p)
-                            .tag(AppModel.recentTag(p.sessionId))
-                            .contextMenu {
-                                Button("이어서 열기") { model.resume(p) }
-                                Button("Finder 에서 폴더 열기") { openInFinder(p.cwd) }
-                                Button("세션 ID 복사") { copy(p.sessionId) }
-                            }
-                    }
-                }
+            } else {
+                flat
             }
         }
         .listStyle(.sidebar)
+        .safeAreaInset(edge: .top) {
+            VStack(spacing: 0) {
+                ProfileBar()
+                // 프로필 하나를 볼 때는 그 프로필 계정을 위에 둔다 (트리에서는 프로필 줄마다)
+                if !tree {
+                    AccountText(status: model.authStatus[model.targetProfile.id])
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 14).padding(.bottom, 6)
+                }
+            }
+        }
         .safeAreaInset(edge: .bottom) { UpdateBanner() }
         .overlay {
-            if model.tabs.isEmpty && model.external.isEmpty && model.recent.isEmpty && model.ready {
-                Text("열린 세션이 없어요").foregroundStyle(.secondary)
-            } else if !model.ready {
+            if !model.ready {
                 ProgressView("지난 세션 여는 중…").controlSize(.small)
+            }
+        }
+    }
+
+    // MARK: 프로필 하나만 볼 때
+
+    @ViewBuilder private var flat: some View {
+        Section("세션") {
+            ForEach(model.visibleTabs) { tabRow($0) }
+            if model.visibleTabs.isEmpty && model.ready {
+                Text("열린 세션이 없어요").font(.caption).foregroundStyle(.secondary)
+                    .tag("empty")
+            }
+        }
+        if !model.visibleExternal.isEmpty {
+            Section {
+                ForEach(model.visibleExternal, id: \.sessionId) { externalRow($0) }
+            } header: {
+                HStack {
+                    Text("다른 터미널에서 실행 중")
+                    Spacer()
+                    Button("모두 가져오기") { model.adopt(model.visibleExternal) }
+                        .buttonStyle(.borderless).font(.caption)
+                }
+            }
+        }
+        if !model.visibleRecent.isEmpty {
+            Section("최근 세션") {
+                ForEach(model.visibleRecent) { recentRow($0) }
+            }
+        }
+    }
+
+    // MARK: 전체 보기 트리
+    // DisclosureGroup 을 겹쳐 쓰면 펼침 상태가 바뀔 때 macOS 목록에 이전 줄이 남아 겹쳐 보인다.
+    // 그래서 펼친 상태에 맞춰 보여 줄 줄만 평평한 목록으로 만들고, 들여쓰기·펼침 버튼은 직접 그린다
+
+    private enum Node: Identifiable {
+        case profile(Profile, running: Int)
+        case group(profileId: String, kind: String, count: Int)
+        case tab(SessionTab)
+        case ext(LiveSession)
+        case past(PastSession)
+
+        var id: String { tag }
+        var tag: String {
+            switch self {
+            case .profile(let p, _): return AppModel.profileTag(p.id)
+            case .group(let pid, let kind, _): return AppModel.profileTag(pid, kind)
+            case .tab(let t): return t.id
+            case .ext(let s): return AppModel.externalTag(s.sessionId)
+            case .past(let p): return AppModel.recentTag(p.sessionId)
+            }
+        }
+        var level: Int {
+            switch self {
+            case .profile: return 0
+            case .group, .tab: return 1
+            case .ext, .past: return 2
+            }
+        }
+    }
+
+    private var treeNodes: [Node] {
+        var nodes: [Node] = []
+        for p in model.profiles {
+            let tabs = model.tabs.filter { $0.profileId == p.id }
+            let ext = model.external.filter { $0.profileId == p.id }
+            let recent = model.recent.filter { $0.profileId == p.id }
+            nodes.append(.profile(p, running: tabs.filter(\.running).count))
+            guard isOpen("p:" + p.id, default: true) else { continue }
+            nodes += tabs.map { .tab($0) }
+            if !ext.isEmpty {
+                nodes.append(.group(profileId: p.id, kind: "ext", count: ext.count))
+                if isOpen("ext:" + p.id, default: true) { nodes += ext.map { .ext($0) } }
+            }
+            if !recent.isEmpty {
+                nodes.append(.group(profileId: p.id, kind: "past", count: recent.count))
+                if isOpen("past:" + p.id, default: false) { nodes += recent.map { .past($0) } }
+            }
+        }
+        return nodes
+    }
+
+    @ViewBuilder private func treeRow(_ node: Node) -> some View {
+        let indent = CGFloat(node.level) * 14
+        switch node {
+        case .profile(let p, let running):
+            HStack(spacing: 4) {
+                chevron("p:" + p.id, default: true)
+                Label(p.name, systemImage: p.isDefault ? "person.crop.circle" : "person.crop.circle.badge.plus")
+                    .font(.headline)
+                AccountText(status: model.authStatus[p.id])
+                Spacer()
+                if running > 0 { Text("\(running)").font(.caption).foregroundStyle(.secondary) }
+            }
+            .padding(.vertical, 2)
+            .contextMenu {
+                Button("이 프로필만 보기") { model.profileFilter = p.id }
+                Button("이 프로필로 새 세션…") { model.chooseFolderAndCreate(profile: p) }
+                    .disabled(model.needsLogin(p))
+                Button("로그인…") { model.login(p) }
+            }
+        case .group(let pid, let kind, let count):
+            let ext = kind == "ext"
+            HStack(spacing: 4) {
+                chevron(kind + ":" + pid, default: ext)
+                Label(ext ? "다른 터미널에서 실행 중" : "최근 세션",
+                      systemImage: ext ? "terminal" : "clock.arrow.circlepath")
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text("\(count)").font(.caption).foregroundStyle(.secondary)
+            }
+            .padding(.leading, indent)
+            .contextMenu {
+                if ext { Button("모두 가져오기") { model.adopt(model.external(for: pid)) } }
+            }
+        case .tab(let t):
+            tabRow(t).padding(.leading, indent + 18)
+        case .ext(let s):
+            externalRow(s).padding(.leading, indent + 18)
+        case .past(let p):
+            recentRow(p).padding(.leading, indent + 18)
+        }
+    }
+
+    /// 펼침·접힘 버튼
+    private func chevron(_ key: String, default isOpenByDefault: Bool) -> some View {
+        let open = isOpen(key, default: isOpenByDefault)
+        return Button {
+            setOpen(key, !open, default: isOpenByDefault)
+        } label: {
+            Image(systemName: "chevron.right")
+                .font(.caption.weight(.semibold))
+                .rotationEffect(.degrees(open ? 90 : 0))
+                .frame(width: 14, height: 14)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.secondary)
+    }
+
+    private func isOpen(_ key: String, default isOpenByDefault: Bool) -> Bool {
+        isOpenByDefault ? !collapsed.contains(key) : openRecent.contains(key)
+    }
+
+    private func setOpen(_ key: String, _ value: Bool, default isOpenByDefault: Bool) {
+        if isOpenByDefault {
+            if value { collapsed.remove(key) } else { collapsed.insert(key) }
+        } else {
+            if value { openRecent.insert(key) } else { openRecent.remove(key) }
+        }
+    }
+
+    // MARK: 행
+
+    private func tabRow(_ tab: SessionTab) -> some View {
+        SessionRow(tab: tab)
+            .tag(tab.id)
+            .contextMenu {
+                if !tab.running { Button("다시 열기") { model.reopen(tab) } }
+                Button("Finder 에서 폴더 열기") { openInFinder(tab.cwd) }
+                Button("세션 ID 복사") { copy(tab.sessionId) }
+                Divider()
+                Button("세션 닫기") { model.close(tab) }
+            }
+    }
+
+    private func externalRow(_ s: LiveSession) -> some View {
+        ExternalRow(session: s)
+            .tag(AppModel.externalTag(s.sessionId))
+            .contextMenu {
+                Button("앱으로 가져오기") { model.adopt([s]) }
+                if let cwd = s.cwd { Button("Finder 에서 폴더 열기") { openInFinder(cwd) } }
+                Button("세션 ID 복사") { copy(s.sessionId) }
+            }
+    }
+
+    private func recentRow(_ p: PastSession) -> some View {
+        RecentRow(past: p)
+            .tag(AppModel.recentTag(p.sessionId))
+            .contextMenu {
+                Button("이어서 열기") { model.resume(p) }
+                Button("Finder 에서 폴더 열기") { openInFinder(p.cwd) }
+                Button("세션 ID 복사") { copy(p.sessionId) }
+            }
+    }
+}
+
+/// 사이드바 위 프로필 탭. 전체 / 프로필별로 세션 목록을 거른다.
+/// 프로필이 많아지면 가로로 스크롤된다
+private struct ProfileBar: View {
+    @EnvironmentObject var model: AppModel
+    @State private var adding = false
+    @State private var managing = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    chip("전체", id: nil)
+                    ForEach(model.profiles) { p in chip(p.name, id: p.id) }
+                }
+                .padding(.vertical, 2)
+            }
+
+            Button { managing.toggle() } label: {
+                Image(systemName: "person.2")
+            }
+            .buttonStyle(.borderless)
+            .help("프로필 관리")
+            .popover(isPresented: $managing, arrowEdge: .bottom) {
+                ProfileManagerPopover(
+                    close: { managing = false },
+                    add: {
+                        managing = false
+                        // 팝오버가 닫힌 뒤에 시트를 띄운다
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { adding = true }
+                    })
+                    .environmentObject(model)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .sheet(isPresented: $adding) { AddProfileSheet().environmentObject(model) }
+    }
+
+    private func chip(_ title: String, id: String?) -> some View {
+        let on = model.profileFilter == id
+        return Button { model.profileFilter = id } label: {
+            Text(title)
+                .font(.callout)
+                .lineLimit(1)
+                .padding(.horizontal, 10).padding(.vertical, 4)
+                .background(on ? SwiftUI.Color.accentColor : SwiftUI.Color.secondary.opacity(0.15), in: Capsule())
+                .foregroundStyle(on ? SwiftUI.Color.white : SwiftUI.Color.primary)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// 프로필 이름 옆 계정 정보: "Max · 이메일" 또는 "로그인 안 됨"
+private struct AccountText: View {
+    let status: AuthStatus?
+
+    var body: some View {
+        if let s = status {
+            if s.loggedIn {
+                let text = [s.plan.map { $0.capitalized }, s.email].compactMap { $0 }.joined(separator: " · ")
+                if !text.isEmpty {
+                    Text(text)
+                        .font(.caption).foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.middle)
+                        .hint(text)
+                }
+            } else {
+                Text("로그인 안 됨").font(.caption).foregroundStyle(.orange)
             }
         }
     }
@@ -339,8 +580,8 @@ private struct ExternalDetail: View {
             note: "iTerm 같은 다른 터미널에서 실행 중인 세션이에요.\n가져오면 그 터미널의 Claude 를 종료하고 같은 대화를 앱에서 이어서 엽니다."
         ) {
             Button("앱으로 가져오기") { model.adopt([session]) }.keyboardShortcut(.defaultAction)
-            if model.external.count > 1 {
-                Button("모두 가져오기 (\(model.external.count))") { model.adopt(model.external) }
+            if model.visibleExternal.count > 1 {
+                Button("모두 가져오기 (\(model.visibleExternal.count))") { model.adopt(model.visibleExternal) }
             }
         }
     }
@@ -416,7 +657,7 @@ private struct EndedBanner: View {
 }
 
 /// 탭마다 만들어 둔 터미널 뷰를 바꿔 끼우는 컨테이너 (탭을 바꿔도 터미널 내용이 유지됨)
-private struct TerminalHost: NSViewRepresentable {
+struct TerminalHost: NSViewRepresentable {
     let terminal: LocalProcessTerminalView
 
     func makeNSView(context: Context) -> NSView { NSView() }
@@ -448,6 +689,27 @@ struct RemoteToggle: View {
     }
 }
 
+/// 새 세션을 만들 프로필 선택상자 (툴바 ＋ 버튼 왼쪽)
+struct NewSessionProfilePicker: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        if model.profiles.count > 1 {
+            Picker("새 세션 프로필", selection: $model.newSessionProfileId) {
+                ForEach(model.profiles) { p in
+                    Text(model.needsLogin(p) ? p.name + " (로그인 필요)" : p.name).tag(p.id)
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .fixedSize()
+            // 툴바 메뉴는 항목을 처음 그린 대로 붙들고 있어서, 로그인 상태가 바뀌면 새로 만든다
+            .id(model.profiles.map { "\($0.id):\(model.needsLogin($0))" }.joined(separator: ","))
+            .help("＋ 로 만드는 새 세션의 프로필")
+        }
+    }
+}
+
 struct NewSessionMenu: View {
     @EnvironmentObject var model: AppModel
 
@@ -467,32 +729,56 @@ struct NewSessionMenu: View {
         } primaryAction: {
             model.chooseFolderAndCreate()
         }
-        .help("새 세션 (⌘T)")
+        // 프로필이 바뀌면 메뉴를 새로 만든다 (툴바 메뉴가 이전 내용을 붙들고 있지 않도록)
+        .id(model.newSessionProfileId + "|" + model.recentDirs.joined(separator: "|"))
+        .help(model.profiles.count > 1 ? "새 세션 · \(model.newSessionProfile.name) (⌘T)" : "새 세션 (⌘T)")
     }
 }
 
+/// 세션을 고르지 않았을 때 화면. profile 이 있으면 트리에서 고른 그 프로필 기준으로 보여 준다
 private struct EmptyState: View {
     @EnvironmentObject var model: AppModel
+    let profile: Profile?
+
+    private var target: Profile { profile ?? model.newSessionProfile }
+    /// 가져올 수 있는 다른 터미널 세션: 프로필을 골랐으면 그 프로필 것만
+    private var external: [LiveSession] { profile.map { model.external(for: $0.id) } ?? model.visibleExternal }
 
     var body: some View {
         VStack(spacing: 14) {
             Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 96, height: 96)
-            Text("Claude Hub").font(.title2).bold()
-            Text("폴더를 골라 Claude 세션을 시작하세요.\n앱을 껐다 켜도 열려 있던 세션을 이어서 엽니다.")
-                .multilineTextAlignment(.center).foregroundStyle(.secondary)
+            if let profile {
+                Text(profile.name).font(.title2).bold()
+                Text(shortPath(profile.configDir)).font(.callout).foregroundStyle(.secondary)
+            } else {
+                Text("Claude Hub").font(.title2).bold()
+                Text("폴더를 골라 Claude 세션을 시작하세요.\n앱을 껐다 켜도 열려 있던 세션을 이어서 엽니다.")
+                    .multilineTextAlignment(.center).foregroundStyle(.secondary)
+            }
+            if model.authStatus[target.id]?.loggedIn == false {
+                // 로그인 안 된 프로필은 새 세션 대신 로그인부터
+                Text("‘\(target.name)’ 프로필은 아직 로그인하지 않았어요.")
+                    .foregroundStyle(.secondary)
+            }
             HStack {
-                Button("새 세션…") { model.chooseFolderAndCreate() }
-                    .keyboardShortcut(.defaultAction)
-                if !model.external.isEmpty {
-                    Button("실행 중인 세션 \(model.external.count)개 가져오기") { model.adopt(model.external) }
+                if model.authStatus[target.id]?.loggedIn == false {
+                    Button("로그인…") { model.login(target) }
+                        .keyboardShortcut(.defaultAction)
+                } else {
+                    Button("새 세션…") { model.chooseFolderAndCreate(profile: target) }
+                        .keyboardShortcut(.defaultAction)
+                }
+                if !external.isEmpty {
+                    Button("실행 중인 세션 \(external.count)개 가져오기") { model.adopt(external) }
                 }
             }
             .controlSize(.large)
-            if !model.recentDirs.isEmpty {
+            let dirs = model.recentDirs(for: target.id)
+            if !dirs.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("최근 폴더").font(.caption).foregroundStyle(.secondary)
-                    ForEach(model.recentDirs.prefix(5), id: \.self) { dir in
-                        Button(shortPath(dir)) { model.newSession(in: dir) }.buttonStyle(.link)
+                    ForEach(dirs.prefix(5), id: \.self) { dir in
+                        Button(shortPath(dir)) { model.newSession(in: dir, profile: target) }.buttonStyle(.link)
                     }
                 }
                 .padding(.top, 8)
@@ -536,6 +822,7 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
+            ProfileSettingsSection()
             Section("알림") {
                 Toggle("작업 완료 알림", isOn: $model.notifyDone)
                 Toggle("입력 필요 알림", isOn: $model.notifyWaiting)
@@ -575,7 +862,7 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 460)
+        .frame(width: 520)
         .padding(.vertical, 8)
     }
 }

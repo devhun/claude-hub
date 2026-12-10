@@ -9,12 +9,21 @@ struct TabState: Codable {
     var open: Bool
     /// Remote Control 이 켜져 있던 세션. 다시 열 때 --remote-control 을 붙인다
     var remote: Bool?
+    /// 프로필 (없으면 Default)
+    var profileId: String?
 }
 
 struct WorkspaceData: Codable {
     var tabs: [TabState] = []
     var selectedId: String?
+    /// Default 프로필의 최근 폴더 (예전 형식과 호환)
     var recentDirs: [String] = []
+    /// Default 외 프로필의 최근 폴더
+    var recentDirsByProfile: [String: [String]]?
+    /// 사이드바에서 보고 있는 프로필 (nil = 전체)
+    var profileFilter: String?
+    /// 프로필 탭마다 마지막으로 고른 항목 (프로필 id → 선택)
+    var selectionByProfile: [String: String]?
 }
 
 enum Workspace {

@@ -5,6 +5,7 @@ import Foundation
 struct LiveSession {
     let sessionId: String
     let pid: Int
+    var profileId = Profile.defaultId
     let name: String?
     /// user (/rename 으로 지은 이름) / derived (폴더명으로 자동 생성)
     let nameSource: String?
@@ -24,8 +25,7 @@ struct LiveSession {
 
 enum LiveSessions {
     /// 실제로 살아 있는 세션만 sessionId 기준으로 돌려준다
-    static func scan() -> [String: LiveSession] {
-        let dir = Paths.claudeSessionsDir
+    static func scan(_ dir: URL = Paths.claudeSessionsDir) -> [String: LiveSession] {
         guard let files = try? FileManager.default.contentsOfDirectory(
             at: dir, includingPropertiesForKeys: nil)
         else { return [:] }

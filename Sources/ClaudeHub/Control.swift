@@ -5,6 +5,7 @@ import AppKit
 /// 다른 프로세스가 분산 알림 "kr.huns.claudehub.control.<채널>" 로 명령을 보낸다:
 ///   cmd=snapshot name=<이름>   앱 창을 앱 데이터 폴더의 snapshots/<이름>-<번호>.png 로 저장
 ///   cmd=select id=<선택값>     사이드바 선택 (탭 id 등)
+///   cmd=filter id=<프로필|all> 사이드바 프로필 탭
 ///   cmd=settings               설정 창 열기
 ///   cmd=quit                   앱 종료
 /// 명령을 처리하면 snapshots/last.txt 에 결과를 한 줄 남긴다
@@ -43,6 +44,10 @@ enum Control {
             } else {
                 report("settings 메뉴 없음")
             }
+        case "filter":
+            // 사이드바 프로필 탭 (id=all 이면 전체)
+            model.profileFilter = info["id"] == "all" ? nil : info["id"]
+            report("filter \(model.profileFilter ?? "all")")
         case "quit":
             report("quit")
             NSApp.terminate(nil)

@@ -71,11 +71,11 @@ enum ClaudeEnv {
 
 /// 세션의 대화 기록이 있는지 (없으면 --resume 이 실패하므로 새로 시작해야 함)
 enum Transcript {
-    static func exists(sessionId: String) -> Bool {
+    static func exists(sessionId: String, in root: URL) -> Bool {
         let fm = FileManager.default
-        guard let dirs = try? fm.contentsOfDirectory(atPath: Paths.claudeProjectsDir.path) else { return false }
+        guard let dirs = try? fm.contentsOfDirectory(atPath: root.path) else { return false }
         return dirs.contains {
-            fm.fileExists(atPath: Paths.claudeProjectsDir.appendingPathComponent("\($0)/\(sessionId).jsonl").path)
+            fm.fileExists(atPath: root.appendingPathComponent("\($0)/\(sessionId).jsonl").path)
         }
     }
 }

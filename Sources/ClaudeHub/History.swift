@@ -4,6 +4,7 @@ import Foundation
 struct PastSession: Identifiable, Equatable {
     var id: String { sessionId }
     let sessionId: String
+    var profileId = Profile.defaultId
     let cwd: String
     let title: String?
     let modified: Date
@@ -13,9 +14,8 @@ struct PastSession: Identifiable, Equatable {
 
 enum History {
     /// 최근에 쓴 대화 기록을 새것부터 돌려준다
-    static func recent(days: Double = 7, limit: Int = 30, excluding: Set<String>) -> [PastSession] {
+    static func recent(in root: URL, days: Double = 7, limit: Int = 30, excluding: Set<String>) -> [PastSession] {
         let fm = FileManager.default
-        let root = Paths.claudeProjectsDir
         let since = Date().addingTimeInterval(-days * 86400)
         guard let dirs = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) else { return [] }
 
@@ -47,9 +47,9 @@ enum History {
     }
 
     /// 세션 ID 로 대화 제목을 찾는다
-    static func title(sessionId: String) -> String? {
+    static func title(sessionId: String, in root: URL) -> String? {
         let fm = FileManager.default
-        guard let dirs = try? fm.contentsOfDirectory(at: Paths.claudeProjectsDir, includingPropertiesForKeys: nil)
+        guard let dirs = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
         else { return nil }
         for dir in dirs {
             let url = dir.appendingPathComponent(sessionId + ".jsonl")

@@ -12,11 +12,15 @@ enum Paths {
     /// 시험 인스턴스 (앱 데이터나 홈을 임시 폴더로 바꿔 실행). 시스템 전역에 흔적을 남기는 일은 하지 않는다
     static var isTest: Bool { env["CLAUDE_HUB_HOME"] != nil || simulatedHome != nil }
 
-    /// Claude Code 데이터 폴더 (~/.claude)
-    private static var claudeDir: URL {
-        if let sim = simulatedHome { return URL(fileURLWithPath: sim).appendingPathComponent(".claude") }
-        return home.appendingPathComponent(".claude")
+    /// 사용자 홈 (시험 모드면 임시 홈)
+    static var userHome: URL {
+        if let sim = simulatedHome { return URL(fileURLWithPath: sim) }
+        return home
     }
+
+    /// Default 프로필의 Claude Code 데이터 폴더 (~/.claude)
+    static var defaultClaudeDir: URL { userHome.appendingPathComponent(".claude") }
+    private static var claudeDir: URL { defaultClaudeDir }
 
     /// Claude Code 사용자 설정 (훅 등록 대상)
     static var claudeSettings: URL {
@@ -41,10 +45,6 @@ enum Paths {
     /// 앱의 탭 목록 (다음 실행 때 복원할 세션)
     static var workspace: URL { supportDir.appendingPathComponent("workspace.json") }
 
-    /// Claude Code 대화 기록 폴더 (~/.claude/projects/<인코딩된 cwd>/<sessionId>.jsonl)
-    static var claudeProjectsDir: URL {
-        claudeDir.appendingPathComponent("projects")
-    }
 }
 
 enum Const {
