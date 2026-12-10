@@ -877,7 +877,7 @@ private struct SessionStatusBar: View {
                     item("text.bubble", st, help: "출력 스타일 (/output-style)")
                 }
                 if let v = s.version {
-                    Text("v" + v).foregroundStyle(.secondary).hint("Claude Code 버전")
+                    Text("Claude Code v" + v).foregroundStyle(.secondary).hint("이 세션의 Claude Code CLI 버전 (앱 버전은 사이드바 아래)")
                 }
             } else {
                 Text("모델·컨텍스트는 Claude 가 첫 응답을 하면 표시돼요")
@@ -1096,7 +1096,6 @@ private struct EmptyState: View {
     }
 }
 
-/// 새 버전이 있을 때 사이드바 아래에 뜨는 안내. 설치는 눌러야만 한다
 /// '끝나면 종료'를 골랐을 때 사이드바 아래 안내
 private struct QuitAfterWorkBanner: View {
     @EnvironmentObject var model: AppModel
@@ -1127,8 +1126,14 @@ private struct QuitAfterWorkBanner: View {
     }
 }
 
+/// 사이드바 맨 아래 앱 버전. 새 버전이 있으면 강조해서 보여 주고 눌러서 설치한다 (설치는 눌러야만 한다).
+/// 새 버전이 없으면 눌러서 업데이트를 확인한다
 private struct UpdateBanner: View {
     @EnvironmentObject var updates: UpdateController
+
+    private var current: String {
+        Updater.parseVersion(updates.currentVersion) == nil ? "개발 빌드" : "v" + updates.currentVersion
+    }
 
     var body: some View {
         if let tag = updates.available {
@@ -1137,7 +1142,8 @@ private struct UpdateBanner: View {
                     Image(systemName: "arrow.down.circle.fill").foregroundStyle(.blue)
                     VStack(alignment: .leading, spacing: 1) {
                         Text("새 버전 \(tag)").font(.callout).bold()
-                        Text(updates.busy ? (updates.status ?? "") : "눌러서 설치").font(.caption).foregroundStyle(.secondary)
+                        Text(updates.busy ? (updates.status ?? "") : "현재 \(current) · 눌러서 설치")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 0)
                 }
@@ -1147,6 +1153,24 @@ private struct UpdateBanner: View {
             .buttonStyle(.plain)
             .disabled(updates.busy)
             .padding(8)
+        } else {
+            Button { updates.check(manual: true) } label: {
+                HStack(spacing: 6) {
+                    Text("Claude Hub \(current)")
+                    if updates.busy {
+                        ProgressView().controlSize(.mini)
+                        Text(updates.status ?? "").lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 14).padding(.vertical, 6)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(updates.busy)
+            .hint("Claude Hub 앱 버전\n누르면 새 버전이 있는지 확인해요")
         }
     }
 }
