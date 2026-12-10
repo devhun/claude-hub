@@ -22,6 +22,11 @@ struct ClaudeHubApp: App {
             }
         }
 
+        // 상태 막대의 브랜치를 누르면 여는 git 창 (폴더마다 하나)
+        WindowGroup("Git", id: "git", for: String.self) { $dir in
+            if let dir { GitWindowView(dir: dir) }
+        }
+
         Settings {
             SettingsView().environmentObject(model).environmentObject(updates)
         }

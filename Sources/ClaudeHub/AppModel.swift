@@ -98,6 +98,8 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
     @Published private(set) var sessionStatus: [String: SessionStatus] = [:]
     /// 작업 폴더별 git 상태 (폴더 → 상태, 저장소가 아니면 값 없음)
     @Published private(set) var gitInfo: [String: GitInfo] = [:]
+    /// git 창을 열어 달라는 요청 (폴더). 메인 창이 받아 창을 열고 지운다
+    @Published var gitWindowRequest: String?
     private var gitChecking: Set<String> = []
     private var gitCheckedAt: [String: Date] = [:]
     /// 프로필별 5시간·1주일 사용량 (프로필 id → 사용량)

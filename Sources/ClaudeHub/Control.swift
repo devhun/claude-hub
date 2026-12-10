@@ -52,6 +52,15 @@ enum Control {
         case "scroll":
             // 제목에 title 이 들어간 창의 스크롤 위치를 to 로 옮긴다 (top·bottom 또는 0~1)
             report(scroll(title: info["title"] ?? "", to: info["to"] ?? "bottom"))
+        case "git":
+            // dir 폴더의 git 창을 연다. tab=changes|branches|log 이면 그 탭으로
+            if let dir = info["dir"] { model.gitWindowRequest = dir }
+            if let tab = info["tab"] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                    NotificationCenter.default.post(name: .gitWindowTab, object: tab)
+                }
+            }
+            report("git \(info["dir"] ?? "") \(info["tab"] ?? "")")
         case "quit":
             report("quit")
             // 메인 큐 블록 안에서 바로 끝내면 세션 종료를 기다리는 단계가 돌지 못해 멈춘다

@@ -1,0 +1,1260 @@
+import AppKit
+import SwiftUI
+
+// 상태 막대의 브랜치를 누르면 여는 git 창: 변경 파일·diff, 브랜치 목록, 커밋 그래프.
+// 바꾸는 조작은 스테이지·스테이지 취소만 한다 (커밋·브랜치 전환은 터미널·Claude 에게 맡김)
+
+// MARK: - git 실행
+
+enum GitRun {
+    struct Result {
+        let status: Int32
+        let data: Data
+        let error: String
+        var ok: Bool { status == 0 }
+        var text: String { String(decoding: data, as: UTF8.self) }
+    }
+
+    private final class Box: @unchecked Sendable { var data = Data() }
+
+    /// 저장소 폴더에서 git 을 실행한다. 표준 오류는 따로 읽어 큰 출력에서도 멈추지 않게 한다
+    static func run(_ dir: String, _ args: [String]) -> Result {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        p.currentDirectoryURL = URL(fileURLWithPath: dir)
+        p.arguments = ["-c", "core.quotepath=off", "-c", "color.ui=false", "-c", "core.pager=cat"] + args
+        var env = ProcessInfo.processInfo.environment
+        env["GIT_OPTIONAL_LOCKS"] = "0"
+        env["GIT_TERMINAL_PROMPT"] = "0"
+        p.environment = env
+        let out = Pipe(), err = Pipe()
+        p.standardOutput = out
+        p.standardError = err
+        p.standardInput = FileHandle.nullDevice
+        do { try p.run() } catch { return Result(status: -1, data: Data(), error: error.localizedDescription) }
+        let box = Box()
+        let group = DispatchGroup()
+        group.enter()
+        DispatchQueue.global().async {
+            box.data = err.fileHandleForReading.readDataToEndOfFile()
+            group.leave()
+        }
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        group.wait()
+        p.waitUntilExit()
+        let message = String(decoding: box.data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        return Result(status: p.terminationStatus, data: data, error: message)
+    }
+
+    static func background(_ dir: String, _ args: [String]) async -> Result {
+        await Task.detached(priority: .userInitiated) { run(dir, args) }.value
+    }
+}
+
+// MARK: - 모델
+
+struct GitChange: Identifiable, Hashable {
+    enum Area: String { case staged, unstaged, untracked, commit }
+    let area: Area
+    let path: String
+    var orig: String?
+    /// M 수정 · A 추가 · D 삭제 · R 이름 변경 · C 복사 · U 충돌 · ? 추적 안 함
+    let code: String
+    var id: String { area.rawValue + "|" + path }
+    var name: String { (path as NSString).lastPathComponent }
+    var folder: String { (path as NSString).deletingLastPathComponent }
+}
+
+struct GitBranch: Identifiable, Hashable {
+    let ref: String
+    let name: String
+    let hash: String
+    let upstream: String
+    let ahead: Int
+    let behind: Int
+    /// 추적하던 원격 브랜치가 지워짐
+    let gone: Bool
+    let current: Bool
+    let remote: Bool
+    let date: Date
+    let subject: String
+    var id: String { ref }
+}
+
+struct GitCommit: Identifiable, Hashable {
+    let hash: String
+    let parents: [String]
+    let author: String
+    let date: Date
+    let refs: [String]
+    let subject: String
+    var id: String { hash }
+    var short: String { String(hash.prefix(7)) }
+}
+
+/// 그래프 한 줄의 선분. y 는 줄 안의 위치 (0 위 · 0.5 가운데 점 · 1 아래), x 는 가지(열) 번호
+struct GraphSeg: Hashable {
+    let x1: Int, y1: Double, x2: Int, y2: Double, color: Int
+}
+
+struct GraphRow: Hashable {
+    let col: Int
+    let segs: [GraphSeg]
+}
+
+enum GitGraph {
+    /// 커밋(위상 정렬, 새것부터)마다 점의 열과 위·아래로 이어지는 선을 계산한다.
+    /// 열마다 "다음에 올 커밋"을 기억해 두고, 그 커밋이 나오면 그 열들을 점으로 모은다
+    /// pinned: 현재 브랜치(HEAD)에서 첫 부모만 따라간 커밋들. 이 줄은 항상 0번 열에 두고,
+    ///         그 줄이 끝날 때까지 다른 가지는 0번 열을 쓰지 않는다
+    static func layout(_ commits: [GitCommit], pinned: Set<String> = []) -> (rows: [GraphRow], width: Int) {
+        var lanes: [String?] = pinned.isEmpty ? [] : [nil]
+        var rows: [GraphRow] = []
+        var width = 1
+        var remaining = commits.filter { pinned.contains($0.hash) }.count
+        /// 빈 열 (0번 열을 비워 둬야 하면 1번부터)
+        func free(_ l: [String?], skipZero: Bool) -> Int {
+            let start = skipZero ? 1 : 0
+            if start < l.count, let i = (start..<l.count).first(where: { l[$0] == nil }) { return i }
+            return max(l.count, start)
+        }
+        for c in commits {
+            let before = lanes
+            let col: Int
+            if pinned.contains(c.hash) {
+                col = 0
+                remaining -= 1
+            } else if let i = before.firstIndex(of: c.hash), !(remaining > 0 && i == 0) {
+                col = i
+            } else {
+                col = free(before, skipZero: remaining > 0)
+            }
+            var segs: [GraphSeg] = []
+            for (i, h) in before.enumerated() {
+                guard let h else { continue }
+                if h == c.hash {
+                    segs.append(GraphSeg(x1: i, y1: 0, x2: col, y2: 0.5, color: i))
+                } else {
+                    segs.append(GraphSeg(x1: i, y1: 0, x2: i, y2: 1, color: i))
+                }
+            }
+            var next = before
+            while next.count <= col { next.append(nil) }
+            for i in next.indices where next[i] == c.hash { next[i] = nil }
+            if let first = c.parents.first {
+                next[col] = first
+                segs.append(GraphSeg(x1: col, y1: 0.5, x2: col, y2: 1, color: col))
+                for p in c.parents.dropFirst() {
+                    let k: Int
+                    if let existing = next.firstIndex(of: p) {
+                        k = existing
+                    } else {
+                        k = free(next, skipZero: remaining > 0)
+                        while next.count <= k { next.append(nil) }
+                        next[k] = p
+                    }
+                    segs.append(GraphSeg(x1: col, y1: 0.5, x2: k, y2: 1, color: k))
+                }
+            }
+            while next.count > (remaining > 0 ? 1 : 0), let last = next.last, last == nil { next.removeLast() }
+            width = max(width, before.count, next.count, col + 1)
+            rows.append(GraphRow(col: col, segs: segs))
+            lanes = next
+        }
+        return (rows, width)
+    }
+
+    static let palette: [Color] = [.blue, .green, .orange, .purple, .pink, .teal, .red, .yellow, .indigo, .mint, .cyan, .brown]
+    static func color(_ i: Int) -> Color { palette[i % palette.count] }
+}
+
+// MARK: - 저장소 상태
+
+/// 로그에 보여 줄 범위
+enum GitLogScope: String, CaseIterable {
+    case local, current, all
+    var title: String {
+        switch self {
+        case .local: return "로컬"
+        case .current: return "현재 브랜치"
+        case .all: return "전체"
+        }
+    }
+    var help: String {
+        switch self {
+        case .local: return "로컬 브랜치 전부와 그 브랜치들이 추적하는 원격 브랜치, 태그"
+        case .current: return "현재 브랜치와 그 원격 브랜치에서 닿는 커밋만"
+        case .all: return "원격 브랜치까지 모두"
+        }
+    }
+}
+
+@MainActor
+final class GitRepo: ObservableObject {
+    let dir: String
+    @Published private(set) var root: String?
+    @Published private(set) var loaded = false
+    @Published private(set) var branch = ""
+    @Published private(set) var headHash: String?
+    @Published private(set) var changes: [GitChange] = []
+    @Published private(set) var branches: [GitBranch] = []
+    @Published private(set) var commits: [GitCommit] = []
+    @Published private(set) var graph: [GraphRow] = []
+    @Published private(set) var graphWidth = 1
+    /// 다시 읽을 때마다 늘어난다 (보고 있는 diff 를 새로 읽는 신호)
+    @Published private(set) var version = 0
+    @Published private(set) var busy = false
+    @Published var message: String?
+    @Published private(set) var scope: GitLogScope = .all
+    private var scopeLoaded = false
+    private(set) var logLimit = 400
+    private var lastRefresh = Date.distantPast
+
+    init(dir: String) { self.dir = dir }
+
+    var remoteNames: Set<String> { Set(branches.filter(\.remote).map(\.name)) }
+
+    func refresh(force: Bool = true) async {
+        if !force, Date().timeIntervalSince(lastRefresh) < 2 { return }
+        lastRefresh = Date()
+        let top = await GitRun.background(dir, ["rev-parse", "--show-toplevel"])
+        guard top.ok else {
+            root = nil
+            loaded = true
+            return
+        }
+        let r = top.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // 저장소마다 고른 범위를 기억한다
+        if !scopeLoaded {
+            scopeLoaded = true
+            if let v = UserDefaults.standard.string(forKey: "gitLogScope|" + r), let s = GitLogScope(rawValue: v) { scope = s }
+        }
+        async let st = GitRun.background(r, ["status", "--porcelain=v1", "-z", "--untracked-files=all"])
+        async let hd = GitRun.background(r, ["rev-parse", "--abbrev-ref", "HEAD"])
+        async let hh = GitRun.background(r, ["rev-parse", "--verify", "-q", "HEAD"])
+        async let br = GitRun.background(r, [
+            "for-each-ref", "--sort=-committerdate",
+            "--format=%(HEAD)%1f%(refname)%1f%(refname:short)%1f%(objectname)%1f%(upstream:short)%1f"
+                + "%(upstream:track,nobracket)%1f%(committerdate:unix)%1f%(contents:subject)",
+            "refs/heads", "refs/remotes",
+        ])
+        let (s, h, hash, b) = await (st, hd, hh, br)
+        let branchList = Self.parseBranches(b.text)
+        let l = await GitRun.background(r, logArgs(branchList))
+
+        root = r
+        let head = h.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        headHash = hash.ok ? hash.text.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+        branch = head == "HEAD" ? "(" + (headHash?.prefix(7) ?? "?") + ")" : head
+        changes = Self.parseStatus(s.data)
+        branches = branchList
+        let list = l.ok ? Self.parseLog(l.text) : []
+        if list != commits {
+            commits = list
+            // 현재 브랜치의 첫 부모 줄을 그래프 맨 왼쪽에 고정한다
+            var pinned = Set<String>()
+            let byHash = Dictionary(list.map { ($0.hash, $0) }, uniquingKeysWith: { a, _ in a })
+            var cur = headHash
+            while let h = cur, let c = byHash[h], !pinned.contains(h) {
+                pinned.insert(h)
+                cur = c.parents.first
+            }
+            let g = GitGraph.layout(list, pinned: pinned)
+            graph = g.rows
+            graphWidth = g.width
+        }
+        loaded = true
+        version += 1
+    }
+
+    private func logArgs(_ branches: [GitBranch]) -> [String] {
+        var a = ["log", "--topo-order", "-n", String(logLimit), "--format=%H%x1f%P%x1f%an%x1f%at%x1f%D%x1f%s%x1e"]
+        let remotes = Set(branches.filter(\.remote).map(\.name))
+        func upstreams(_ list: [GitBranch]) -> [String] {
+            list.filter { !$0.remote && remotes.contains($0.upstream) }.map { "refs/remotes/" + $0.upstream }
+        }
+        switch scope {
+        case .all: a += ["--exclude=refs/stash", "--all"]
+        case .local: a += ["--branches", "--tags", "HEAD"] + upstreams(branches)
+        case .current: a += ["HEAD"] + upstreams(branches.filter(\.current))
+        }
+        return a + ["--"]
+    }
+
+    func setScope(_ s: GitLogScope) async {
+        guard s != scope else { return }
+        scope = s
+        // 시험 인스턴스는 설치된 앱과 설정을 같이 쓰므로 저장하지 않는다
+        if let r = root, !Paths.isTest { UserDefaults.standard.set(s.rawValue, forKey: "gitLogScope|" + r) }
+        await refresh()
+    }
+
+    func loadMore() async {
+        logLimit += 400
+        await refresh()
+    }
+
+    // MARK: 스테이지
+
+    func stage(_ c: GitChange) async { await stage([c]) }
+    func unstage(_ c: GitChange) async { await unstage([c]) }
+
+    /// 고른 파일들만 스테이지한다 (폴더를 통째로 add 하면 그 안의 다른 영역 파일까지 올라가서)
+    func stage(_ list: [GitChange]) async {
+        guard !list.isEmpty else { return }
+        await mutate(["add", "--"] + list.map(\.path))
+    }
+
+    func unstage(_ list: [GitChange]) async {
+        guard !list.isEmpty else { return }
+        let paths = list.flatMap { [$0.path] + ($0.orig.map { [$0] } ?? []) }
+        // 첫 커밋 전에는 HEAD 가 없어 restore 를 쓸 수 없다
+        await mutate(headHash == nil ? ["rm", "--cached", "-q", "--"] + paths : ["restore", "--staged", "--"] + paths)
+    }
+
+    private func mutate(_ args: [String]) async {
+        guard let r = root, !busy else { return }
+        busy = true
+        let res = await GitRun.background(r, args)
+        if !res.ok { message = res.error.isEmpty ? "git \(args.first ?? "") 실패" : res.error }
+        busy = false
+        await refresh()
+        // 상태 막대의 변경 수도 바로 맞춘다
+        AppModel.shared.refreshGit(dir: dir, force: true)
+    }
+
+    // MARK: diff
+
+    func diff(_ c: GitChange, commit: String? = nil) async -> String {
+        guard let r = root else { return "" }
+        let paths = (c.orig.map { [$0] } ?? []) + [c.path]
+        let args: [String]
+        switch c.area {
+        case .staged: args = ["diff", "--cached", "-M", "--no-ext-diff", "--"] + paths
+        case .unstaged: args = ["diff", "--no-ext-diff", "--"] + paths
+        case .untracked: args = ["diff", "--no-index", "--no-ext-diff", "--", "/dev/null", c.path]
+        case .commit:
+            guard let commit else { return "" }
+            args = ["show", "--format=", "-m", "--first-parent", "-M", "--no-ext-diff", commit, "--"] + paths
+        }
+        return await GitRun.background(r, args).text
+    }
+
+    func files(of hash: String) async -> [GitChange] {
+        guard let r = root else { return [] }
+        let res = await GitRun.background(r, ["show", "--format=", "--name-status", "-z", "-m", "--first-parent", "-M", hash])
+        let t = res.text.components(separatedBy: "\0")
+        var out: [GitChange] = []
+        var i = 0
+        while i < t.count {
+            let code = t[i].trimmingCharacters(in: .whitespacesAndNewlines)
+            i += 1
+            guard let f = code.first, "ACDMRTUX".contains(f) else { continue }
+            if f == "R" || f == "C" {
+                guard i + 1 < t.count else { break }
+                out.append(GitChange(area: .commit, path: t[i + 1], orig: t[i], code: String(f)))
+                i += 2
+            } else {
+                guard i < t.count else { break }
+                out.append(GitChange(area: .commit, path: t[i], code: String(f)))
+                i += 1
+            }
+        }
+        return out
+    }
+
+    func message(of hash: String) async -> String {
+        guard let r = root else { return "" }
+        return await GitRun.background(r, ["show", "-s", "--format=%B", hash]).text
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    // MARK: 출력 해석
+
+    static func parseStatus(_ data: Data) -> [GitChange] {
+        let parts = String(decoding: data, as: UTF8.self).components(separatedBy: "\0")
+        var staged: [GitChange] = [], unstaged: [GitChange] = [], untracked: [GitChange] = []
+        var i = 0
+        while i < parts.count {
+            let e = parts[i]
+            i += 1
+            guard e.count >= 4 else { continue }
+            let x = e[e.startIndex], y = e[e.index(after: e.startIndex)]
+            let path = String(e.dropFirst(3))
+            var orig: String?
+            // 이름이 바뀐 항목은 다음 칸에 원래 이름이 온다
+            if "RC".contains(x) || "RC".contains(y) {
+                orig = i < parts.count ? parts[i] : nil
+                i += 1
+            }
+            if x == "?" { untracked.append(GitChange(area: .untracked, path: path, code: "?")); continue }
+            if x == "!" { continue }
+            if x == "U" || y == "U" || (x == y && (x == "A" || x == "D")) {
+                unstaged.append(GitChange(area: .unstaged, path: path, code: "U"))
+                continue
+            }
+            if x != " " { staged.append(GitChange(area: .staged, path: path, orig: orig, code: String(x))) }
+            if y != " " { unstaged.append(GitChange(area: .unstaged, path: path, code: String(y))) }
+        }
+        let byPath: (GitChange, GitChange) -> Bool = { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+        return staged.sorted(by: byPath) + unstaged.sorted(by: byPath) + untracked.sorted(by: byPath)
+    }
+
+    static func parseBranches(_ text: String) -> [GitBranch] {
+        var out: [GitBranch] = []
+        for line in text.split(separator: "\n") {
+            let f = line.split(separator: "\u{1f}", omittingEmptySubsequences: false).map(String.init)
+            guard f.count >= 8, !f[1].hasSuffix("/HEAD") else { continue }
+            let track = f[5]
+            func count(_ word: String) -> Int {
+                guard let r = track.range(of: word + " ") else { return 0 }
+                return Int(track[r.upperBound...].prefix { $0.isNumber }) ?? 0
+            }
+            out.append(GitBranch(
+                ref: f[1], name: f[2], hash: f[3], upstream: f[4],
+                ahead: count("ahead"), behind: count("behind"), gone: track == "gone",
+                current: f[0] == "*", remote: f[1].hasPrefix("refs/remotes/"),
+                date: Date(timeIntervalSince1970: Double(f[6]) ?? 0),
+                subject: f[7...].joined(separator: " ")))
+        }
+        return out
+    }
+
+    static func parseLog(_ text: String) -> [GitCommit] {
+        text.split(separator: "\u{1e}").compactMap { rec in
+            let f = rec.trimmingCharacters(in: .newlines).split(separator: "\u{1f}", omittingEmptySubsequences: false)
+                .map(String.init)
+            guard f.count >= 6, !f[0].isEmpty else { return nil }
+            return GitCommit(
+                hash: f[0], parents: f[1].split(separator: " ").map(String.init), author: f[2],
+                date: Date(timeIntervalSince1970: Double(f[3]) ?? 0),
+                refs: f[4].isEmpty ? [] : f[4].components(separatedBy: ", "),
+                subject: f[5...].joined(separator: " "))
+        }
+    }
+}
+
+// MARK: - diff 표시
+
+struct DiffLine: Identifiable {
+    enum Kind { case meta, hunk, add, del, ctx }
+    let id: Int
+    let kind: Kind
+    let old: Int?
+    let new: Int?
+    let text: String
+}
+
+struct ParsedDiff {
+    var lines: [DiffLine] = []
+    var truncated = false
+    /// 가장 긴 줄의 표시 폭 (한글 등은 두 칸으로 센다)
+    var columns = 0
+
+    static let maxLines = 20000
+
+    init() {}
+
+    init(_ text: String) {
+        var pieces = text.split(separator: "\n", omittingEmptySubsequences: false)
+        if pieces.last == "" { pieces.removeLast() }
+        var old = 0, new = 0, inHunk = false
+        for raw in pieces {
+            if lines.count >= Self.maxLines { truncated = true; break }
+            let s = raw.replacingOccurrences(of: "\t", with: "    ")
+            if s.hasPrefix("diff --git") || s.hasPrefix("diff --cc") { inHunk = false; continue }
+            if s.hasPrefix("@@") {
+                inHunk = true
+                // @@ -12,5 +12,7 @@ 함수 이름
+                let parts = s.split(separator: " ")
+                if parts.count > 2 {
+                    old = Int(parts[1].dropFirst().split(separator: ",").first ?? "") ?? 0
+                    new = Int(parts[2].dropFirst().split(separator: ",").first ?? "") ?? 0
+                }
+                append(.hunk, nil, nil, s)
+                continue
+            }
+            guard inHunk else {
+                // 파일 머리글 중 알아 둘 만한 것만 (새 파일·삭제·이름 변경·바이너리)
+                let skip = ["index ", "--- ", "+++ "]
+                if !s.isEmpty, !skip.contains(where: { s.hasPrefix($0) }) { append(.meta, nil, nil, s) }
+                continue
+            }
+            switch s.first {
+            case "+": append(.add, nil, new, s); new += 1
+            case "-": append(.del, old, nil, s); old += 1
+            case "\\": append(.meta, nil, nil, s)
+            default: append(.ctx, old, new, s); old += 1; new += 1
+            }
+        }
+    }
+
+    private mutating func append(_ kind: DiffLine.Kind, _ old: Int?, _ new: Int?, _ text: String) {
+        lines.append(DiffLine(id: lines.count, kind: kind, old: old, new: new, text: text))
+        let w = text.unicodeScalars.reduce(0) { $0 + ($1.value >= 0x1100 ? 2 : 1) }
+        columns = max(columns, w)
+    }
+}
+
+struct DiffView: View {
+    let diff: ParsedDiff
+    let placeholder: String
+
+    private static let charWidth: CGFloat = 7.3
+    private static let gutter: CGFloat = 44
+
+    var body: some View {
+        if diff.lines.isEmpty {
+            Text(placeholder)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            GeometryReader { geo in
+                let width = max(geo.size.width, Self.gutter * 2 + 16 + CGFloat(diff.columns) * Self.charWidth)
+                ScrollView([.vertical, .horizontal]) {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(diff.lines) { line in
+                            row(line).frame(width: width, alignment: .leading)
+                        }
+                        if diff.truncated {
+                            Text("너무 길어서 앞 \(ParsedDiff.maxLines)줄만 보여요")
+                                .foregroundStyle(.secondary)
+                                .padding(8)
+                        }
+                    }
+                    .textSelection(.enabled)
+                    // 내용이 짧아도 위에서부터 보이게 (두 방향 스크롤은 작은 내용을 가운데 둔다)
+                    .frame(minWidth: geo.size.width, minHeight: geo.size.height, alignment: .topLeading)
+                }
+            }
+            .font(.system(size: 12, design: .monospaced))
+        }
+    }
+
+    private func row(_ l: DiffLine) -> some View {
+        HStack(spacing: 0) {
+            Text(l.old.map(String.init) ?? "")
+                .frame(width: Self.gutter, alignment: .trailing)
+                .foregroundStyle(.secondary.opacity(0.7))
+            Text(l.new.map(String.init) ?? "")
+                .frame(width: Self.gutter, alignment: .trailing)
+                .foregroundStyle(.secondary.opacity(0.7))
+            Text(l.text)
+                .foregroundStyle(l.kind == .hunk || l.kind == .meta ? Color.secondary : Color.primary)
+                .lineLimit(1)
+                .fixedSize()
+                .padding(.leading, 10)
+            Spacer(minLength: 0)
+        }
+        .frame(height: 18)
+        .background(background(l.kind))
+    }
+
+    private func background(_ k: DiffLine.Kind) -> Color {
+        switch k {
+        case .add: return Color.green.opacity(0.16)
+        case .del: return Color.red.opacity(0.16)
+        case .hunk: return Color.blue.opacity(0.10)
+        case .meta: return Color.gray.opacity(0.10)
+        case .ctx: return .clear
+        }
+    }
+}
+
+// MARK: - 창
+
+extension Notification.Name {
+    /// UI 확인 도구가 git 창의 탭을 바꿀 때 쓴다 (object: 탭 이름 changes·branches·log)
+    static let gitWindowTab = Notification.Name("ClaudeHubGitWindowTab")
+}
+
+struct GitWindowView: View {
+    let dir: String
+    @StateObject private var repo: GitRepo
+    @State private var tab: Tab = .changes
+    @State private var logSelection: String?
+    @State private var logJump: String?
+
+    enum Tab: String, CaseIterable {
+        case changes, branches, log
+        var title: String {
+            switch self {
+            case .changes: return "변경"
+            case .branches: return "브랜치"
+            case .log: return "로그"
+            }
+        }
+    }
+
+    init(dir: String) {
+        self.dir = dir
+        _repo = StateObject(wrappedValue: GitRepo(dir: dir))
+    }
+
+    var body: some View {
+        Group {
+            if !repo.loaded {
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if repo.root == nil {
+                Text("git 저장소가 아니에요\n\(dir)")
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                switch tab {
+                case .changes: GitChangesView(repo: repo)
+                case .branches:
+                    GitBranchesView(repo: repo) { b in
+                        Task {
+                            // 지금 범위(로컬·현재 브랜치)에 없는 브랜치면 전체로 넓혀서 찾는다
+                            if !repo.commits.contains(where: { $0.hash == b.hash }), repo.scope != .all {
+                                await repo.setScope(.all)
+                            }
+                            tab = .log
+                            if repo.commits.contains(where: { $0.hash == b.hash }) {
+                                logJump = b.hash
+                            } else {
+                                repo.message = "\(b.name) 의 커밋이 불러온 로그(\(repo.logLimit)개) 안에 없어요"
+                            }
+                        }
+                    }
+                case .log: GitLogView(repo: repo, selection: $logSelection, jump: $logJump)
+                }
+            }
+        }
+        .frame(minWidth: 640, minHeight: 480)
+        .background(GitWindowPlacement())
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                Picker("", selection: $tab) {
+                    ForEach(Tab.allCases, id: \.self) { t in
+                        Text(t == .changes && !repo.changes.isEmpty ? "변경 \(repo.changes.count)" : t.title).tag(t)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 260)
+            }
+            ToolbarItem(placement: .primaryAction) {
+                Button { Task { await repo.refresh() } } label: { Image(systemName: "arrow.clockwise") }
+                    .keyboardShortcut("r")
+                    .help("다시 읽기 (⌘R)")
+            }
+        }
+        .navigationTitle(((repo.root ?? dir) as NSString).lastPathComponent)
+        .navigationSubtitle(repo.branch)
+        .overlay(alignment: .bottom) {
+            if let m = repo.message {
+                HStack(spacing: 10) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    Text(m).lineLimit(3).textSelection(.enabled)
+                    Button("닫기") { repo.message = nil }
+                }
+                .padding(10)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+                .padding(12)
+            }
+        }
+        .task { await repo.refresh() }
+        // 터미널·Claude 가 바꾼 것을 반영: 앱으로 돌아오거나 창이 앞으로 올 때 다시 읽는다
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await repo.refresh(force: false) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+            Task { await repo.refresh(force: false) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .gitWindowTab)) { n in
+            if let name = n.object as? String, let t = Tab(rawValue: name) { tab = t }
+        }
+    }
+}
+
+// MARK: 변경 탭
+
+/// 변경 목록의 트리 한 칸: 폴더 또는 파일
+struct ChangeNode: Identifiable {
+    let id: String
+    let name: String
+    /// 폴더면 그 아래 모든 파일, 파일이면 자기 하나
+    let files: [GitChange]
+    let isFolder: Bool
+    var children: [ChangeNode] = []
+
+    /// 폴더 > 파일 트리. 파일 없이 폴더 하나만 든 폴더는 합쳐서 a/b 로 보여 준다
+    static func tree(_ items: [GitChange], area: GitChange.Area) -> [ChangeNode] {
+        final class Dir {
+            var dirs: [String: Dir] = [:]
+            var files: [GitChange] = []
+            var all: [GitChange] { files + dirs.values.flatMap(\.all) }
+        }
+        let root = Dir()
+        for c in items {
+            var d = root
+            for part in c.path.split(separator: "/").dropLast().map(String.init) {
+                if let next = d.dirs[part] { d = next } else { let n = Dir(); d.dirs[part] = n; d = n }
+            }
+            d.files.append(c)
+        }
+        let order: (String, String) -> Bool = { $0.localizedStandardCompare($1) == .orderedAscending }
+        func nodes(_ d: Dir, prefix: String) -> [ChangeNode] {
+            var out: [ChangeNode] = []
+            for name in d.dirs.keys.sorted(by: order) {
+                var sub = d.dirs[name]!
+                var label = name
+                var path = prefix + name
+                while sub.files.isEmpty, sub.dirs.count == 1, let only = sub.dirs.first {
+                    label += "/" + only.key
+                    path += "/" + only.key
+                    sub = only.value
+                }
+                out.append(ChangeNode(id: "\(area.rawValue)|dir|\(path)", name: label, files: sub.all, isFolder: true,
+                                      children: nodes(sub, prefix: path + "/")))
+            }
+            for f in d.files.sorted(by: { order($0.name, $1.name) }) {
+                out.append(ChangeNode(id: f.id, name: f.name, files: [f], isFolder: false))
+            }
+            return out
+        }
+        return nodes(root, prefix: "")
+    }
+}
+
+private struct GitChangesView: View {
+    @ObservedObject var repo: GitRepo
+    @State private var selection: String?
+    @State private var diff = ParsedDiff()
+    /// 접은 폴더 (기본은 모두 펼침)
+    @State private var collapsed: Set<String> = []
+
+    private var selected: GitChange? { repo.changes.first { $0.id == selection } }
+
+    var body: some View {
+        // 파일 목록 : diff = 3 : 7
+        RatioSplit(fraction: 0.3, minLeft: 220, minRight: 360) {
+                List(selection: $selection) {
+                    section("스테이지됨", .staged)
+                    section("변경됨", .unstaged)
+                    section("추적 안 함", .untracked)
+                    if repo.changes.isEmpty {
+                        Text("커밋하지 않은 변경이 없어요").foregroundStyle(.secondary)
+                    }
+                }
+        } right: {
+                DiffView(diff: diff, placeholder: repo.changes.isEmpty ? "" : "왼쪽에서 파일을 고르면 변경 내용을 보여 줘요")
+        }
+        .disabled(repo.busy)
+        .task(id: "\(selection ?? "")#\(repo.version)") {
+            guard let c = selected else { diff = ParsedDiff(); return }
+            let text = await repo.diff(c)
+            diff = ParsedDiff(text)
+        }
+        .onAppear { if selection == nil { selection = firstInTree } }
+    }
+
+    /// 트리에서 맨 위에 보이는 파일 (폴더가 파일보다 먼저 나온다)
+    private var firstInTree: String? {
+        for area in [GitChange.Area.staged, .unstaged, .untracked] {
+            var nodes = ChangeNode.tree(repo.changes.filter { $0.area == area }, area: area)
+            while let n = nodes.first {
+                if !n.isFolder { return n.files.first?.id }
+                nodes = n.children
+            }
+        }
+        return nil
+    }
+
+    @ViewBuilder
+    private func section(_ title: String, _ area: GitChange.Area) -> some View {
+        let items = repo.changes.filter { $0.area == area }
+        if !items.isEmpty {
+            Section {
+                rows(ChangeNode.tree(items, area: area))
+            } header: {
+                HStack {
+                    Text("\(title) \(items.count)")
+                    Spacer()
+                    Button(area == .staged ? "모두 내리기" : "모두 스테이지") { toggle(items, from: area) }
+                        .buttonStyle(.borderless)
+                        .font(.caption)
+                }
+            }
+        }
+    }
+
+    private func rows(_ nodes: [ChangeNode]) -> AnyView {
+        AnyView(ForEach(nodes) { n in
+            if n.isFolder {
+                DisclosureGroup(isExpanded: Binding(
+                    get: { !collapsed.contains(n.id) },
+                    set: { if $0 { collapsed.remove(n.id) } else { collapsed.insert(n.id) } }
+                )) {
+                    rows(n.children)
+                } label: {
+                    folderRow(n)
+                }
+            } else if let c = n.files.first {
+                GitChangeRow(change: c, showFolder: false) { toggle(c) }
+                    .tag(c.id)
+                    .contextMenu { menu(c) }
+            }
+        })
+    }
+
+    private func folderRow(_ n: ChangeNode) -> some View {
+        let area = n.files.first?.area ?? .unstaged
+        return HStack(spacing: 6) {
+            Image(systemName: "folder.fill").foregroundStyle(.secondary)
+            Text(n.name).lineLimit(1).truncationMode(.middle)
+            Text("\(n.files.count)").foregroundStyle(.secondary).font(.caption)
+            Spacer(minLength: 4)
+            Button { toggle(n.files, from: area) } label: {
+                Image(systemName: area == .staged ? "minus.circle" : "plus.circle")
+            }
+            .buttonStyle(.borderless)
+            .help(area == .staged ? "이 폴더 스테이지 취소" : "이 폴더 스테이지")
+        }
+    }
+
+    @ViewBuilder
+    private func menu(_ c: GitChange) -> some View {
+        Button(c.area == .staged ? "스테이지 취소" : "스테이지") { toggle(c) }
+        if let root = repo.root {
+            Button("Finder 에서 보기") {
+                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: root).appendingPathComponent(c.path)])
+            }
+            Button("경로 복사") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(c.path, forType: .string)
+            }
+        }
+    }
+
+    /// 여러 파일(폴더·영역 전체)을 한꺼번에 스테이지하거나 내린다
+    private func toggle(_ list: [GitChange], from area: GitChange.Area) {
+        Task { if area == .staged { await repo.unstage(list) } else { await repo.stage(list) } }
+    }
+
+    /// 스테이지 상태를 바꾸고, 옮겨 간 쪽의 같은 파일을 계속 선택한다
+    private func toggle(_ c: GitChange) {
+        let target: GitChange.Area = c.area == .staged ? .unstaged : .staged
+        Task {
+            if c.area == .staged { await repo.unstage(c) } else { await repo.stage(c) }
+            let moved = repo.changes.first { $0.path == c.path && $0.area == target }
+                ?? repo.changes.first { $0.path == c.path }
+            selection = moved?.id
+        }
+    }
+}
+
+private struct GitChangeRow: View {
+    let change: GitChange
+    var showFolder = true
+    let toggle: () -> Void
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(change.code)
+                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                .foregroundStyle(Self.color(change.code))
+                .frame(width: 14)
+            Text(change.name).lineLimit(1)
+            if showFolder {
+                Text(change.folder)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.head)
+            }
+            Spacer(minLength: 4)
+            Button(action: toggle) {
+                Image(systemName: change.area == .staged ? "minus.circle" : "plus.circle")
+            }
+            .buttonStyle(.borderless)
+            .help(change.area == .staged ? "스테이지 취소" : "스테이지")
+        }
+        .help(change.orig.map { "\($0) → \(change.path)" } ?? change.path)
+    }
+
+    static func color(_ code: String) -> Color {
+        switch code {
+        case "A", "?": return .green
+        case "D": return .red
+        case "R", "C": return .blue
+        case "U": return .orange
+        default: return .yellow
+        }
+    }
+}
+
+// MARK: 브랜치 탭
+
+private struct GitBranchesView: View {
+    @ObservedObject var repo: GitRepo
+    let onPick: (GitBranch) -> Void
+
+    var body: some View {
+        List {
+            group("로컬", repo.branches.filter { !$0.remote })
+            group("원격", repo.branches.filter(\.remote))
+        }
+    }
+
+    @ViewBuilder
+    private func group(_ title: String, _ items: [GitBranch]) -> some View {
+        if !items.isEmpty {
+            Section("\(title) \(items.count)") {
+                ForEach(items) { b in
+                    HStack(spacing: 10) {
+                        Image(systemName: b.current ? "checkmark.circle.fill" : "arrow.triangle.branch")
+                            .foregroundStyle(b.current ? Color.green : Color.secondary)
+                            .frame(width: 18)
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 8) {
+                                Text(b.name).bold(b.current)
+                                if !b.upstream.isEmpty {
+                                    Text("→ " + b.upstream).foregroundStyle(.secondary)
+                                }
+                                if b.ahead > 0 { Text("↑\(b.ahead)").foregroundStyle(.secondary) }
+                                if b.behind > 0 { Text("↓\(b.behind)").foregroundStyle(.secondary) }
+                                if b.gone { Text("원격 삭제됨").foregroundStyle(.orange) }
+                            }
+                            Text(b.subject).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                        Spacer()
+                        Text(GitDate.relative(b.date)).foregroundStyle(.secondary)
+                        Text(String(b.hash.prefix(7)))
+                            .font(.system(.callout, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 2)
+                    .contentShape(Rectangle())
+                    .onTapGesture { onPick(b) }
+                    .help("누르면 로그에서 이 브랜치의 커밋을 보여 줘요")
+                }
+            }
+        }
+    }
+}
+
+enum GitDate {
+    private static let full: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd HH:mm"
+        return f
+    }()
+
+    private static let rel: RelativeDateTimeFormatter = {
+        let f = RelativeDateTimeFormatter()
+        f.locale = Locale(identifier: "ko_KR")
+        f.unitsStyle = .short
+        return f
+    }()
+
+    static func text(_ d: Date) -> String { full.string(from: d) }
+    static func relative(_ d: Date) -> String { rel.localizedString(for: d, relativeTo: Date()) }
+}
+
+// MARK: 로그 탭
+
+private struct GitLogView: View {
+    @ObservedObject var repo: GitRepo
+    @Binding var selection: String?
+    /// 브랜치 탭에서 고른 커밋: 그 줄로 스크롤하고 선택한다
+    @Binding var jump: String?
+    @State private var files: [GitChange] = []
+    @State private var fileSelection: String?
+    @State private var body_ = ""
+    @State private var diff = ParsedDiff()
+
+    private var commit: GitCommit? { repo.commits.first { $0.hash == selection } }
+
+    var body: some View {
+        VSplitView {
+            VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Picker("", selection: Binding(get: { repo.scope }, set: { s in Task { await repo.setScope(s) } })) {
+                    ForEach(GitLogScope.allCases, id: \.self) { Text($0.title).help($0.help).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 240)
+                .help(repo.scope.help)
+                Text(repo.scope.help).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Spacer()
+                Text("커밋 \(repo.commits.count)개").font(.caption).foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            Divider()
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(Array(repo.commits.enumerated()), id: \.element.hash) { i, c in
+                            GitCommitRow(
+                                commit: c, row: i < repo.graph.count ? repo.graph[i] : GraphRow(col: 0, segs: []),
+                                lanes: repo.graphWidth, selected: selection == c.hash, head: repo.headHash == c.hash,
+                                remotes: repo.remoteNames)
+                                .id(c.hash)
+                                .onTapGesture { selection = c.hash }
+                        }
+                        if repo.commits.count >= repo.logLimit {
+                            Button("더 불러오기") { Task { await repo.loadMore() } }.padding(10)
+                        }
+                    }
+                }
+                .onAppear { take(jump, proxy) }
+                .onChange(of: jump) { take($0, proxy) }
+            }
+            }
+            .frame(minHeight: 180, idealHeight: 360)
+
+            detail.frame(minHeight: 200, idealHeight: 320)
+        }
+        .task(id: selection) {
+            fileSelection = nil
+            guard let h = selection else { files = []; body_ = ""; diff = ParsedDiff(); return }
+            async let f = repo.files(of: h)
+            async let m = repo.message(of: h)
+            files = await f
+            body_ = await m
+            fileSelection = files.first?.id
+        }
+        .task(id: "\(selection ?? "")|\(fileSelection ?? "")") {
+            guard let h = selection, let c = files.first(where: { $0.id == fileSelection }) else {
+                diff = ParsedDiff()
+                return
+            }
+            diff = ParsedDiff(await repo.diff(c, commit: h))
+        }
+        .onAppear { if selection == nil, jump == nil { selection = repo.headHash ?? repo.commits.first?.hash } }
+    }
+
+    private func take(_ hash: String?, _ proxy: ScrollViewProxy) {
+        guard let hash else { return }
+        selection = hash
+        jump = nil
+        DispatchQueue.main.async { proxy.scrollTo(hash, anchor: .center) }
+    }
+
+    private var detail: some View {
+        RatioSplit(fraction: 0.3, minLeft: 220, minRight: 360) {
+            List(files, selection: $fileSelection) { f in
+                HStack(spacing: 6) {
+                    Text(f.code)
+                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        .foregroundStyle(GitChangeRow.color(f.code))
+                        .frame(width: 14)
+                    Text(f.name).lineLimit(1)
+                    Text(f.folder).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
+                }
+                .help(f.orig.map { "\($0) → \(f.path)" } ?? f.path)
+                .tag(f.id)
+            }
+        } right: {
+            VStack(alignment: .leading, spacing: 0) {
+                if let c = commit {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 8) {
+                            Text(c.short).font(.system(.callout, design: .monospaced)).foregroundStyle(.secondary)
+                            Text(c.author).foregroundStyle(.secondary)
+                            Text(GitDate.text(c.date)).foregroundStyle(.secondary)
+                            if c.parents.count > 1 { Text("병합 커밋 · 첫 부모와 비교").foregroundStyle(.orange) }
+                        }
+                        .font(.callout)
+                        ScrollView {
+                            Text(body_.isEmpty ? c.subject : body_)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .textSelection(.enabled)
+                        }
+                        .frame(maxHeight: 80)
+                    }
+                    .padding(10)
+                    Divider()
+                }
+                DiffView(diff: diff, placeholder: commit == nil ? "위에서 커밋을 고르세요" : "왼쪽에서 파일을 고르세요")
+            }
+        }
+    }
+}
+
+private struct GitCommitRow: View {
+    let commit: GitCommit
+    let row: GraphRow
+    let lanes: Int
+    let selected: Bool
+    let head: Bool
+    let remotes: Set<String>
+
+    static let lane: CGFloat = 14
+    static let height: CGFloat = 24
+    /// 그래프가 너무 넓어지지 않게 이 열까지만 그린다
+    static let maxLanes = 12
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Canvas { ctx, size in draw(ctx, size) }
+                .frame(width: CGFloat(min(lanes, Self.maxLanes)) * Self.lane + 6, height: Self.height)
+            // origin/HEAD 같은 원격 기본 브랜치 표시는 정보가 없어 뺀다
+            ForEach(commit.refs.filter { !$0.hasSuffix("/HEAD") }, id: \.self) { badge($0) }
+            Text(commit.subject).lineLimit(1).fontWeight(head ? .semibold : .regular)
+            Spacer(minLength: 8)
+            Text(commit.author).foregroundStyle(.secondary).lineLimit(1).frame(width: 110, alignment: .leading)
+            Text(GitDate.text(commit.date)).foregroundStyle(.secondary).monospacedDigit()
+                .frame(width: 120, alignment: .leading)
+            Text(commit.short).font(.system(.body, design: .monospaced)).foregroundStyle(.secondary)
+                .frame(width: 64, alignment: .leading)
+        }
+        .padding(.trailing, 8)
+        .frame(height: Self.height)
+        .background(selected ? Color.accentColor.opacity(0.25) : Color.clear)
+        .contentShape(Rectangle())
+    }
+
+    private func x(_ col: Int) -> CGFloat { 4 + Self.lane / 2 + CGFloat(col) * Self.lane }
+
+    private func draw(_ ctx: GraphicsContext, _ size: CGSize) {
+        for s in row.segs where s.x1 < Self.maxLanes && s.x2 < Self.maxLanes {
+            let a = CGPoint(x: x(s.x1), y: s.y1 * size.height)
+            let b = CGPoint(x: x(s.x2), y: s.y2 * size.height)
+            var p = Path()
+            p.move(to: a)
+            if s.x1 == s.x2 {
+                p.addLine(to: b)
+            } else {
+                let midY = (a.y + b.y) / 2
+                p.addCurve(to: b, control1: CGPoint(x: a.x, y: midY), control2: CGPoint(x: b.x, y: midY))
+            }
+            ctx.stroke(p, with: .color(GitGraph.color(s.color)), lineWidth: 2)
+        }
+        guard row.col < Self.maxLanes else { return }
+        let c = CGPoint(x: x(row.col), y: size.height / 2)
+        let r: CGFloat = head ? 5 : 4
+        let dot = Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2))
+        ctx.fill(dot, with: .color(GitGraph.color(row.col)))
+        if head { ctx.stroke(dot, with: .color(.primary), lineWidth: 1.5) }
+    }
+
+    @ViewBuilder
+    private func badge(_ ref: String) -> some View {
+        let (name, color, bold): (String, Color, Bool) = {
+            if ref.hasPrefix("HEAD -> ") { return (String(ref.dropFirst(8)), .green, true) }
+            if ref == "HEAD" { return ("HEAD", .green, true) }
+            if ref.hasPrefix("tag: ") { return (String(ref.dropFirst(5)), .yellow, false) }
+            if remotes.contains(ref) { return (ref, .blue, false) }
+            return (ref, .green, false)
+        }()
+        HStack(spacing: 3) {
+            if ref.hasPrefix("tag: ") { Image(systemName: "tag.fill").imageScale(.small) }
+            Text(name).fontWeight(bold ? .bold : .regular)
+        }
+        .font(.caption)
+        .lineLimit(1)
+        .padding(.horizontal, 5)
+        .padding(.vertical, 1)
+        .foregroundStyle(color)
+        .background(color.opacity(0.18), in: RoundedRectangle(cornerRadius: 4))
+    }
+}
+
+// MARK: - 창 크기·위치
+
+/// git 창을 마지막에 둔 자리·크기로 연다. 처음이거나 그 모니터가 없으면
+/// 창이 뜬 모니터의 80% 크기로 가운데에 둔다 (세로 모니터도 비율대로)
+private struct GitWindowPlacement: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView { Tracker() }
+    func updateNSView(_ nsView: NSView, context: Context) {}
+
+    final class Tracker: NSView {
+        private static let key = "gitWindowFrame"
+        private var placed = false
+        private var tokens: [NSObjectProtocol] = []
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let w = window, !placed else { return }
+            placed = true
+            // SwiftUI 가 기본 크기를 잡은 다음에 옮긴다
+            DispatchQueue.main.async {
+                w.setFrame(Self.frame(for: w), display: true)
+                let save: (Notification) -> Void = { _ in
+                    guard !Paths.isTest else { return }
+                    UserDefaults.standard.set(NSStringFromRect(w.frame), forKey: Self.key)
+                }
+                let nc = NotificationCenter.default
+                self.tokens = [
+                    nc.addObserver(forName: NSWindow.didMoveNotification, object: w, queue: .main, using: save),
+                    nc.addObserver(forName: NSWindow.didEndLiveResizeNotification, object: w, queue: .main, using: save),
+                ]
+            }
+        }
+
+        deinit { tokens.forEach(NotificationCenter.default.removeObserver) }
+
+        private static func frame(for w: NSWindow) -> NSRect {
+            if let s = UserDefaults.standard.string(forKey: key) {
+                var r = NSRectFromString(s)
+                // 그 자리가 아직 있는 모니터 안에 충분히 보일 때만 쓴다
+                if let screen = NSScreen.screens.first(where: {
+                    let i = $0.visibleFrame.intersection(r)
+                    return i.width > 300 && i.height > 200
+                }) {
+                    // 다른 git 창이 같은 자리에 있으면 살짝 비켜 연다
+                    while NSApp.windows.contains(where: { $0 !== w && $0.isVisible && $0.frame.origin == r.origin }) {
+                        r.origin.x += 28
+                        r.origin.y -= 28
+                    }
+                    return r.intersection(screen.visibleFrame).width > 300 ? r : screen.visibleFrame.insetBy(
+                        dx: screen.visibleFrame.width * 0.1, dy: screen.visibleFrame.height * 0.1)
+                }
+            }
+            let vf = (w.screen ?? NSScreen.main ?? NSScreen.screens[0]).visibleFrame
+            return vf.insetBy(dx: vf.width * 0.1, dy: vf.height * 0.1)
+        }
+    }
+}
+
+// MARK: - 비율 분할
+
+/// 좌우 분할. 처음 비율(fraction)로 열고, 가운데 경계선을 끌어 조절한다
+/// (HSplitView 는 처음 비율을 지정할 수 없어 직접 만든다)
+struct RatioSplit<Left: View, Right: View>: View {
+    @State var fraction: CGFloat
+    let minLeft: CGFloat
+    let minRight: CGFloat
+    @ViewBuilder let left: () -> Left
+    @ViewBuilder let right: () -> Right
+    @State private var dragStart: CGFloat?
+
+    init(fraction: CGFloat, minLeft: CGFloat, minRight: CGFloat,
+         @ViewBuilder left: @escaping () -> Left, @ViewBuilder right: @escaping () -> Right) {
+        _fraction = State(initialValue: fraction)
+        self.minLeft = minLeft
+        self.minRight = minRight
+        self.left = left
+        self.right = right
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let total = geo.size.width
+            let upper = max(minLeft, total - minRight)
+            let w = min(max(total * fraction, minLeft), upper)
+            HStack(spacing: 0) {
+                left().frame(width: w)
+                Divider()
+                    .overlay(
+                        // 끌기 쉽게 보이지 않는 넓은 손잡이를 둔다
+                        Color.clear.frame(width: 8).contentShape(Rectangle())
+                            .onHover { inside in if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() } }
+                            .gesture(DragGesture(minimumDistance: 1)
+                                .onChanged { v in
+                                    let start = dragStart ?? w
+                                    if dragStart == nil { dragStart = w }
+                                    let nw = min(max(start + v.translation.width, minLeft), upper)
+                                    fraction = total > 0 ? nw / total : fraction
+                                }
+                                .onEnded { _ in dragStart = nil })
+                    )
+                right().frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+    }
+}

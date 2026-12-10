@@ -4,6 +4,7 @@ import SwiftUI
 
 struct ContentView: View {
     @EnvironmentObject var model: AppModel
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         if let term = model.installer {
@@ -31,6 +32,11 @@ struct ContentView: View {
             }
         }
         .overlay(alignment: .bottom) { ToastView() }
+        .onChange(of: model.gitWindowRequest) { dir in
+            guard let dir else { return }
+            openWindow(id: "git", value: dir)
+            model.gitWindowRequest = nil
+        }
         .sheet(item: Binding(get: { model.loginSession }, set: { if $0 == nil { model.closeLogin() } })) { s in
             LoginSheet(session: s).environmentObject(model)
         }
@@ -713,6 +719,7 @@ private struct SessionStatusBar: View {
     let status: SessionStatus?
     let dir: String
     let git: GitInfo?
+    @EnvironmentObject private var model: AppModel
 
     var body: some View {
         HStack(spacing: 16) {
@@ -722,13 +729,17 @@ private struct SessionStatusBar: View {
                 .hint("지금 작업 폴더: \(dir)\n(세션을 연 폴더는 왼쪽 목록에 있어요)")
                 .layoutPriority(-1)
             if let g = git {
+                Button { model.gitWindowRequest = dir } label: {
                 HStack(spacing: 6) {
                     Label(g.branch, systemImage: "arrow.triangle.branch").labelStyle(StatusLabelStyle())
                     if g.changed > 0 { Text("●\(g.changed)").foregroundStyle(.orange) }
                     if g.ahead > 0 { Text("↑\(g.ahead)").foregroundStyle(.secondary) }
                     if g.behind > 0 { Text("↓\(g.behind)").foregroundStyle(.secondary) }
                 }
-                .hint("git 브랜치\n● 커밋하지 않은 변경 파일 수 · ↑ 원격보다 앞선 커밋 · ↓ 원격에 있고 아직 받지 않은 커밋\n(누르면 새로 읽어요)")
+                .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .hint("git 브랜치\n● 커밋하지 않은 변경 파일 수 · ↑ 원격보다 앞선 커밋 · ↓ 원격에 있고 아직 받지 않은 커밋\n(누르면 변경 파일·diff·브랜치·로그를 보는 git 창을 열어요)")
             }
             if let s = status {
                 if let m = s.model {
