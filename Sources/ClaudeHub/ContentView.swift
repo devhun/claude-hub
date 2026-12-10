@@ -741,21 +741,32 @@ private struct SessionDetail: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            TerminalHost(terminal: tab.terminal)
-                // 글자가 창·사이드바 가장자리에 붙지 않도록 터미널 둘레에 여백을 둔다
-                .padding(.leading, 12)
-                .padding(.trailing, 4)
-                .padding(.vertical, 8)
-                .background(SwiftUI.Color(nsColor: Theme.background))
-                .overlay(alignment: .bottom) {
-                    if !tab.running {
-                        EndedBanner(tab: tab)
+            SessionPaneTabs(tab: tab)
+            Divider()
+            ZStack {
+                // Git 탭을 보는 동안에도 터미널은 그대로 살아 있게 가리기만 한다
+                TerminalHost(terminal: tab.terminal)
+                    // 글자가 창·사이드바 가장자리에 붙지 않도록 터미널 둘레에 여백을 둔다
+                    .padding(.leading, 12)
+                    .padding(.trailing, 4)
+                    .padding(.vertical, 8)
+                    .background(SwiftUI.Color(nsColor: Theme.background))
+                    .overlay(alignment: .bottom) {
+                        if !tab.running {
+                            EndedBanner(tab: tab)
+                        }
                     }
+                    .opacity(tab.showGit ? 0 : 1)
+                    .allowsHitTesting(!tab.showGit)
+                if tab.showGit {
+                    SessionGitPane(tab: tab)
+                        .background(SwiftUI.Color(nsColor: .windowBackgroundColor))
                 }
+            }
             Divider()
             let status = model.sessionStatus[tab.sessionId]
             let dir = status?.currentDir ?? tab.cwd
-            SessionStatusBar(status: status, dir: dir, git: model.gitInfo[dir])
+            SessionStatusBar(tab: tab, status: status, dir: dir, git: model.gitInfo[dir])
                 .onTapGesture { model.refreshGit(dir: dir, force: true) }
         }
         // 탭을 바꿔도 같은 뷰가 재사용되므로 onAppear 대신 탭·세션이 바뀔 때마다 다시 읽는다
@@ -763,8 +774,48 @@ private struct SessionDetail: View {
     }
 }
 
+/// 세션 화면 위 탭: 터미널 / Git (Git 은 세션을 연 폴더 아래의 저장소들)
+private struct SessionPaneTabs: View {
+    @ObservedObject var tab: SessionTab
+
+    var body: some View {
+        HStack(spacing: 2) {
+            item("터미널", icon: "terminal", on: !tab.showGit) { select(git: false) }
+            item("Git", icon: "arrow.triangle.branch", on: tab.showGit) { select(git: true) }
+                .hint("세션을 연 폴더(\(shortPath(tab.cwd))) 아래의 git 저장소들")
+            Spacer()
+        }
+        .padding(.horizontal, 8).padding(.vertical, 4)
+        // ⌘⇧G 로 오가기
+        .background(Button("") { select(git: !tab.showGit) }.keyboardShortcut("g", modifiers: [.command, .shift]).hidden())
+    }
+
+    private func item(_ title: String, icon: String, on: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon)
+                .font(.callout)
+                .padding(.horizontal, 10).padding(.vertical, 4)
+                .background(on ? SwiftUI.Color.secondary.opacity(0.2) : .clear, in: RoundedRectangle(cornerRadius: 6))
+                .foregroundStyle(on ? .primary : .secondary)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func select(git: Bool) {
+        tab.showGit = git
+        let t = tab.terminal
+        DispatchQueue.main.async {
+            // 터미널로 돌아오면 입력 포커스도 터미널로, Git 을 보면 터미널이 키 입력을 가져가지 않게
+            if git { if t.window?.firstResponder === t { t.window?.makeFirstResponder(nil) } }
+            else { t.window?.makeFirstResponder(t) }
+        }
+    }
+}
+
 /// 터미널 아래 상태 막대: 모델·컨텍스트·비용 등. 항목마다 마우스를 올리면 뜻을 알려 준다
 private struct SessionStatusBar: View {
+    let tab: SessionTab
     let status: SessionStatus?
     let dir: String
     let git: GitInfo?
@@ -778,7 +829,7 @@ private struct SessionStatusBar: View {
                 .hint("지금 작업 폴더: \(dir)\n(세션을 연 폴더는 왼쪽 목록에 있어요)")
                 .layoutPriority(-1)
             if let g = git {
-                Button { model.gitWindowRequest = dir } label: {
+                Button { model.openGit(dir: dir, tab: tab) } label: {
                 HStack(spacing: 6) {
                     Label(g.branch, systemImage: "arrow.triangle.branch").labelStyle(StatusLabelStyle())
                     if g.changed > 0 { Text("●\(g.changed)").foregroundStyle(.orange) }
@@ -788,7 +839,7 @@ private struct SessionStatusBar: View {
                 .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .hint("git 브랜치\n● 커밋하지 않은 변경 파일 수 · ↑ 원격보다 앞선 커밋 · ↓ 원격에 있고 아직 받지 않은 커밋\n(누르면 변경 파일·diff·브랜치·로그를 보는 git 창을 열어요)")
+                .hint("git 브랜치\n● 커밋하지 않은 변경 파일 수 · ↑ 원격보다 앞선 커밋 · ↓ 원격에 있고 아직 받지 않은 커밋\n(누르면 변경 파일·diff·브랜치·로그를 보여 줘요. 세션을 연 폴더 아래 저장소면 Git 탭에서, 그 밖이면 git 창으로)")
             }
             if let s = status {
                 if let m = s.model {

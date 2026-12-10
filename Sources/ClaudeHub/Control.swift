@@ -73,6 +73,23 @@ enum Control {
                 win.setFrame(NSRect(x: screen.minX + 40, y: screen.maxY - h - 40, width: w, height: h), display: true)
             }
             report("resize \(list.count)")
+        case "pane":
+            // 세션 화면 탭 바꾸기 (id=탭 id, git=1 이면 Git 탭, repo=고를 저장소 경로)
+            if let t = model.tabs.first(where: { $0.id == info["id"] }) {
+                t.showGit = info["git"] == "1"
+                if let r = info["repo"] { t.gitRepo = r }
+                report("pane \(t.showGit ? "git" : "terminal") repo=\(t.gitRepo ?? "nil")")
+            } else {
+                report("pane 탭 없음")
+            }
+        case "branch":
+            // 상태 막대 브랜치 누르기 (id=탭 id, dir=작업 폴더, 없으면 세션을 연 폴더)
+            if let t = model.tabs.first(where: { $0.id == info["id"] }) {
+                model.openGit(dir: info["dir"] ?? t.cwd, tab: t)
+                report("branch \(t.showGit ? "git" : "window") repo=\(t.gitRepo ?? "nil")")
+            } else {
+                report("branch 탭 없음")
+            }
         case "filter":
             // 사이드바 프로필 탭 (id=all 이면 전체)
             model.profileFilter = info["id"] == "all" ? nil : info["id"]

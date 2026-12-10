@@ -28,6 +28,21 @@ final class SessionTab: ObservableObject, Identifiable {
     let profileId: String
     @Published var startError: String?
     let terminal: LocalProcessTerminalView
+    /// 세션 화면에서 보고 있는 탭 (터미널 / Git)
+    @Published var showGit = false
+    /// Git 탭에서 고른 저장소
+    @Published var gitRepo: String?
+    /// Git 탭 저장소 목록 (탭을 오갈 때 바로 보이도록 남겨 둠)
+    @Published var gitRepos: [FoundRepo] = []
+    @Published var gitScannedAt: Date?
+    /// 저장소별 변경·로그 화면 상태 (다시 들어오면 이전 내용을 먼저 보여 주고 뒤에서 새로 읽음)
+    private var gitModels: [String: GitRepo] = [:]
+    @MainActor func gitModel(_ path: String) -> GitRepo {
+        if let m = gitModels[path] { return m }
+        let m = GitRepo(dir: path)
+        gitModels[path] = m
+        return m
+    }
 
     init(id: String = UUID().uuidString, sessionId: String, cwd: String, profileId: String = Profile.defaultId) {
         self.id = id
@@ -100,6 +115,24 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
     @Published private(set) var gitInfo: [String: GitInfo] = [:]
     /// git 창을 열어 달라는 요청 (폴더). 메인 창이 받아 창을 열고 지운다
     @Published var gitWindowRequest: String?
+
+    /// 상태 막대 브랜치를 눌렀을 때: dir 의 저장소가 세션 Git 탭 목록에 들어가는 곳(세션을 연 폴더 아래,
+    /// 또는 세션을 연 폴더를 품은 저장소)이면 Git 탭에서 그 저장소를 고르고, 아니면 git 창을 띄운다
+    func openGit(dir: String, tab: SessionTab) {
+        let top = GitRun.run(dir, ["rev-parse", "--show-toplevel"])
+        let root = realPath(top.text.trimmingCharacters(in: .whitespacesAndNewlines))
+        let base = realPath(tab.cwd)
+        let inTab = top.ok && (root == base || root.hasPrefix(base + "/") || base.hasPrefix(root + "/"))
+        guard inTab else {
+            gitWindowRequest = dir
+            return
+        }
+        tab.gitRepo = root
+        tab.showGit = true
+        // Git 을 보는 동안 숨은 터미널이 키 입력을 가져가지 않게
+        let t = tab.terminal
+        if t.window?.firstResponder === t { t.window?.makeFirstResponder(nil) }
+    }
     private var gitChecking: Set<String> = []
     private var gitCheckedAt: [String: Date] = [:]
     /// 프로필별 5시간·1주일 사용량 (프로필 id → 사용량)
@@ -864,7 +897,9 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
     }
 
     private func focusSelected() {
-        guard let t = selected?.terminal else { return }
+        // Git 탭을 보고 있으면 숨은 터미널이 키 입력을 가져가지 않게 둔다
+        guard let tab = selected, !tab.showGit else { return }
+        let t = tab.terminal
         DispatchQueue.main.async { t.window?.makeFirstResponder(t) }
     }
 

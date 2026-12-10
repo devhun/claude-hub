@@ -568,28 +568,106 @@ extension Notification.Name {
     static let gitWindowTab = Notification.Name("ClaudeHubGitWindowTab")
 }
 
+/// git 창 (상태 막대의 브랜치를 누르면 열림). 본문은 세션 화면의 Git 탭과 같이 쓰는 GitRepoBody
 struct GitWindowView: View {
     let dir: String
     @StateObject private var repo: GitRepo
-    @State private var tab: Tab = .changes
-    @State private var logSelection: String?
-    @State private var logJump: String?
-
-    enum Tab: String, CaseIterable {
-        case changes, branches, log
-        var title: String {
-            switch self {
-            case .changes: return "변경"
-            case .branches: return "브랜치"
-            case .log: return "로그"
-            }
-        }
-    }
+    @State private var tab: GitTab = .changes
 
     init(dir: String) {
         self.dir = dir
         _repo = StateObject(wrappedValue: GitRepo(dir: dir))
     }
+
+    var body: some View {
+        GitRepoBody(repo: repo, dir: dir, tab: $tab)
+            .frame(minWidth: 640, minHeight: 480)
+            .background(GitWindowPlacement())
+            .toolbar {
+                ToolbarItem(placement: .principal) { GitTabPicker(repo: repo, tab: $tab) }
+                    .hideSharedBackground()
+                ToolbarItem(placement: .primaryAction) { GitRefreshButton(repo: repo) }
+            }
+            .navigationTitle(((repo.root ?? dir) as NSString).lastPathComponent)
+            .navigationSubtitle(repo.branch)
+            .onReceive(NotificationCenter.default.publisher(for: .gitWindowTab)) { n in
+                if let name = n.object as? String, let t = GitTab(rawValue: name) { tab = t }
+            }
+    }
+}
+
+enum GitTab: String, CaseIterable {
+    case changes, branches, log
+    var title: String {
+        switch self {
+        case .changes: return "변경"
+        case .branches: return "브랜치"
+        case .log: return "로그"
+        }
+    }
+}
+
+/// 변경 / 브랜치 / 로그 선택 (변경 수 표시)
+struct GitTabPicker: View {
+    @ObservedObject var repo: GitRepo
+    @Binding var tab: GitTab
+    /// 캡슐 모양 (세션 화면 Git 탭과 팝업 창이 같은 모양을 쓴다)
+    var capsule = true
+
+    private func title(_ t: GitTab) -> String {
+        t == .changes && !repo.changes.isEmpty ? "변경 \(repo.changes.count)" : t.title
+    }
+
+    var body: some View {
+        if capsule {
+            HStack(spacing: 2) {
+                ForEach(Array(GitTab.allCases.enumerated()), id: \.element) { i, t in
+                    // 선택되지 않은 칸 사이에만 구분선
+                    if i > 0 {
+                        let prev = GitTab.allCases[i - 1]
+                        Rectangle().fill(.separator).frame(width: 1, height: 12)
+                            .opacity(prev == tab || t == tab ? 0 : 1)
+                    }
+                    Button { tab = t } label: {
+                        Text(title(t))
+                            .foregroundStyle(t == tab ? .primary : .secondary)
+                            .padding(.horizontal, 12).padding(.vertical, 4)
+                            .background(t == tab ? SwiftUI.Color.primary.opacity(0.14) : .clear, in: Capsule())
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(3)
+            .background(SwiftUI.Color.primary.opacity(0.05), in: Capsule())
+        } else {
+            Picker("", selection: $tab) {
+                ForEach(GitTab.allCases, id: \.self) { t in Text(title(t)).tag(t) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(width: 260)
+        }
+    }
+}
+
+struct GitRefreshButton: View {
+    @ObservedObject var repo: GitRepo
+
+    var body: some View {
+        Button { Task { await repo.refresh() } } label: { Image(systemName: "arrow.clockwise") }
+            .keyboardShortcut("r")
+            .help("다시 읽기 (⌘R)")
+    }
+}
+
+/// 저장소 하나의 변경 / 브랜치 / 로그 화면 (git 창과 세션 화면 Git 탭에서 같이 씀)
+struct GitRepoBody: View {
+    @ObservedObject var repo: GitRepo
+    let dir: String
+    @Binding var tab: GitTab
+    @State private var logSelection: String?
+    @State private var logJump: String?
 
     var body: some View {
         Group {
@@ -622,26 +700,6 @@ struct GitWindowView: View {
                 }
             }
         }
-        .frame(minWidth: 640, minHeight: 480)
-        .background(GitWindowPlacement())
-        .toolbar {
-            ToolbarItem(placement: .principal) {
-                Picker("", selection: $tab) {
-                    ForEach(Tab.allCases, id: \.self) { t in
-                        Text(t == .changes && !repo.changes.isEmpty ? "변경 \(repo.changes.count)" : t.title).tag(t)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 260)
-            }
-            ToolbarItem(placement: .primaryAction) {
-                Button { Task { await repo.refresh() } } label: { Image(systemName: "arrow.clockwise") }
-                    .keyboardShortcut("r")
-                    .help("다시 읽기 (⌘R)")
-            }
-        }
-        .navigationTitle(((repo.root ?? dir) as NSString).lastPathComponent)
-        .navigationSubtitle(repo.branch)
         .overlay(alignment: .bottom) {
             if let m = repo.message {
                 HStack(spacing: 10) {
@@ -661,9 +719,6 @@ struct GitWindowView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
             Task { await repo.refresh(force: false) }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .gitWindowTab)) { n in
-            if let name = n.object as? String, let t = Tab(rawValue: name) { tab = t }
         }
     }
 }
@@ -1255,6 +1310,17 @@ struct RatioSplit<Left: View, Right: View>: View {
                     )
                 right().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+        }
+    }
+}
+
+extension ToolbarContent {
+    /// macOS 26 이 도구막대 항목에 씌우는 유리 배경(바깥 여백)을 끈다
+    @ToolbarContentBuilder func hideSharedBackground() -> some ToolbarContent {
+        if #available(macOS 26.0, *) {
+            self.sharedBackgroundVisibility(.hidden)
+        } else {
+            self
         }
     }
 }
