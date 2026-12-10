@@ -2,13 +2,40 @@
 # Claude Hub.app 빌드
 #   ./build.sh            → build/Claude Hub.app 생성
 #   ./build.sh --install  → 빌드 후 /Applications 에 설치하고 실행
+#                           build/ 의 앱이 소스보다 새로우면 빌드를 건너뛰고 설치만 한다
+#   ./build.sh --install --rebuild → 건너뛰지 않고 다시 빌드해 설치
 #
 #   VERSION=1.2.3 ./build.sh   → 번들 버전 지정 (CI 에서 태그 값 사용). 없으면 0.0.0-dev
 #   UNIVERSAL=1 ./build.sh     → x86_64 + arm64 유니버설 빌드
 set -euo pipefail
 cd "$(dirname "$0")"
 
-if [[ -n "${UNIVERSAL:-}" ]]; then
+APP="build/Claude Hub.app"
+INSTALL=""; REBUILD=""
+for a in "$@"; do
+    case "$a" in
+        --install) INSTALL=1 ;;
+        --rebuild) REBUILD=1 ;;
+    esac
+done
+
+# 설치만 할 때: 이미 만든 앱이 소스·리소스·빌드 설정보다 새로우면 다시 빌드하지 않는다
+# (버전 지정·유니버설 빌드는 같은 산출물인지 알 수 없어 항상 빌드)
+up_to_date() {
+    [[ -n "$INSTALL" && -z "$REBUILD" && -z "${VERSION:-}" && -z "${UNIVERSAL:-}" ]] || return 1
+    [[ -x "$APP/Contents/MacOS/ClaudeHub" ]] || return 1
+    codesign -v "$APP" 2>/dev/null || return 1
+    local newer
+    newer="$(find Sources Resources Package.swift Package.resolved build.sh -newer "$APP/Contents/MacOS/ClaudeHub" -print -quit 2>/dev/null)"
+    [[ -z "$newer" ]]
+}
+
+SKIP=""
+up_to_date && SKIP=1
+
+if [[ -n "$SKIP" ]]; then
+    echo "빌드 생략: $APP 가 최신이에요 (다시 빌드하려면 --rebuild)"
+elif [[ -n "${UNIVERSAL:-}" ]]; then
     # 아키텍처별로 빌드해 lipo 로 합친다 (Xcode 없이 Command Line Tools 만으로 가능)
     for arch in arm64 x86_64; do
         swift build -c release --arch "$arch" ${SWIFT_BUILD_FLAGS:-}
@@ -21,7 +48,7 @@ else
     BIN=".build/release/ClaudeHub"
 fi
 
-APP="build/Claude Hub.app"
+if [[ -z "$SKIP" ]]; then
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/ClaudeHub"
@@ -36,8 +63,9 @@ cp Resources/dmg-background.tiff "$APP/Contents/Resources/dmg-background.tiff"
 codesign --force --sign - --identifier kr.huns.claudehub "$APP"
 lipo -info "$APP/Contents/MacOS/ClaudeHub"
 echo "빌드 완료: $APP ($(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist"))"
+fi
 
-if [[ "${1:-}" == "--install" ]]; then
+if [[ -n "$INSTALL" ]]; then
     # 실행 중이면 정상 종료를 요청한다 (열린 세션 목록을 저장하고 세션을 끔 → 새 버전이 --resume 으로 다시 엶)
     if pgrep -xq ClaudeHub; then
         osascript -e 'tell application id "kr.huns.claudehub" to quit' >/dev/null 2>&1 || true
