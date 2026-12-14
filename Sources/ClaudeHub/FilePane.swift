@@ -30,10 +30,17 @@ struct SessionFilePane: View {
                 center("빈 폴더예요")
             } else {
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(files.rows, id: \.node.id) { row in line(row.node, row.level) }
+                    ScrollViewReader { scroll in
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(files.rows, id: \.node.id) { row in line(row.node, row.level) }
+                        }
+                        .padding(6)
+                        // 정의로 이동해 다른 파일이 열리면 트리도 따라간다 (펼친 폴더를 읽을 시간을 준다)
+                        .onChange(of: files.target) { t in
+                            guard let t else { return }
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { scroll.scrollTo(t.path) }
+                        }
                     }
-                    .padding(6)
                 }
             }
         }
@@ -73,11 +80,11 @@ struct SessionFilePane: View {
     // MARK: 내용
 
     @ViewBuilder private var viewer: some View {
-        if let (path, content) = files.shown {
+        if let (path, content, stamp) = files.shown {
             VStack(spacing: 0) {
-                FileHeader(files: files, title: relative(path), content: content)
+                FileHeader(files: files, title: relative(path), content: content, size: stamp.size)
                 Divider()
-                body(of: content, path: path)
+                if files.mode == .hex, content.modes.contains(.hex) { HexView(path: path, stamp: stamp) } else { body(of: content, path: path) }
             }
         } else {
             center(files.selected == nil ? "왼쪽에서 파일을 고르세요" : "읽는 중…")
@@ -88,16 +95,17 @@ struct SessionFilePane: View {
         switch content {
         case .code(let s): code(path, s)
         case .markdown(let s):
-            if files.source { code(path, s) } else { MarkdownFileView(text: s, path: path).id(path) }
+            if files.mode == .source { code(path, s) } else { MarkdownFileView(text: s, path: path).id(path) }
         case .image(let img, let s):
-            if files.source, let s { code(path, s) } else { ImageFileView(image: img) }
+            if files.mode == .source, let s { code(path, s) } else { ImageFileView(image: img) }
+        case .binary: EmptyView()
         case .notice(let s): center(s)
         }
     }
 
     @ViewBuilder private func code(_ path: String, _ text: String) -> some View {
         if CodeViewer.available {
-            CodeView(path: path, text: text).background(SwiftUI.Color(nsColor: Theme.background))
+            CodeView(path: path, text: text, files: files).background(SwiftUI.Color(nsColor: Theme.background))
         } else {
             ScrollView([.horizontal, .vertical]) {
                 Text(text).font(.system(size: 13, design: .monospaced)).textSelection(.enabled).padding(12)
@@ -117,16 +125,23 @@ private struct FileHeader: View {
     @ObservedObject private var code = CodeViewer.shared
     let title: String
     let content: FileContent
+    let size: Int
 
     var body: some View {
         HStack(spacing: 10) {
+            HStack(spacing: 2) {
+                Button { files.go(-1) } label: { Image(systemName: "chevron.left").frame(width: 20, height: 20).contentShape(Rectangle()) }
+                    .disabled(!files.canGoBack).keyboardShortcut("-", modifiers: .control).help("뒤로 (⌃-)").accessibilityLabel("뒤로")
+                Button { files.go(1) } label: { Image(systemName: "chevron.right").frame(width: 20, height: 20).contentShape(Rectangle()) }
+                    .disabled(!files.canGoForward).keyboardShortcut("-", modifiers: [.control, .shift]).help("앞으로 (⌃⇧-)").accessibilityLabel("앞으로")
+            }
+            .buttonStyle(.borderless)
             Text(title).font(.callout).lineLimit(1).truncationMode(.head).textSelection(.enabled)
             Spacer()
             Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            if content.hasSource {
-                Picker("보기 방식", selection: $files.source) {
-                    Text("보기").tag(false)
-                    Text("원문").tag(true)
+            if content.modes.count > 1 {
+                Picker("보기 방식", selection: $files.mode) {
+                    ForEach(content.modes, id: \.self) { Text($0 == .source && !content.modes.contains(.view) ? "코드" : $0.title).tag($0) }
                 }
                 .pickerStyle(.segmented).labelsHidden().fixedSize()
             }
@@ -140,9 +155,10 @@ private struct FileHeader: View {
         case .code: if !code.language.isEmpty { parts.append(code.language) }
         case .markdown: parts.append("Markdown")
         case .image(let img, _): if let s = ImageFileView.pixels(img) { parts.append("\(Int(s.width)) × \(Int(s.height))") }
+        case .binary: parts.append("바이너리")
         case .notice: break
         }
-        parts.append(ByteCountFormatter.string(fromByteCount: Int64(files.size), countStyle: .file))
+        parts.append(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))
         return parts.joined(separator: " · ")
     }
 }

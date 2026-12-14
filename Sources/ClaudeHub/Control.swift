@@ -83,12 +83,13 @@ enum Control {
                 report("pane 탭 없음")
             }
         case "file":
-            // 파일 탭에서 폴더를 펼치거나(open=경로) 파일을 고른다(path=경로). 경로는 세션 폴더 기준, source=1 이면 원문
+            // 파일 탭에서 폴더를 펼치거나(open=경로) 파일을 고른다(path=경로). 경로는 세션 폴더 기준, mode=view|source|hex, go=-1|1 은 뒤로·앞으로
             if let t = model.tabs.first(where: { $0.id == info["id"] }) {
                 let full = { (p: String) in (t.files.root as NSString).appendingPathComponent(p) }
                 if let d = info["open"] { t.files.toggle(full(d)) }
                 if let p = info["path"] { t.files.select(full(p)) }
-                if let s = info["source"] { t.files.source = s == "1" }
+                if let m = info["mode"].flatMap(FileMode.init) { t.files.mode = m }
+                if let g = info["go"].flatMap(Int.init) { t.files.go(g) }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
                     let v = CodeViewer.shared
                     self.report("file \(t.files.selected ?? "nil") rows=\(t.files.rows.count) ready=\(v.ready) lang=\(v.language) error=\(v.error ?? "-")")

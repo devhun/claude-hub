@@ -14,15 +14,32 @@ enum FileContent {
     case markdown(String)
     /// 그림. SVG 는 원문도 볼 수 있다
     case image(NSImage, source: String?)
+    /// 글이 아니거나 너무 큰 파일. 16진수로 보여 준다
+    case binary
     case notice(String)
 
-    var hasSource: Bool {
+    var modes: [FileMode] {
         switch self {
-        case .markdown: true
-        case .image(_, let s): s != nil
-        default: false
+        case .code: [.source, .hex]
+        case .markdown: [.view, .source, .hex]
+        case .image(_, let s): s == nil ? [.view, .hex] : [.view, .source, .hex]
+        case .binary: [.hex]
+        case .notice: []
         }
     }
+}
+
+enum FileMode: String, CaseIterable {
+    case view, source, hex
+    var title: String { self == .view ? "보기" : self == .source ? "원문" : "Hex" }
+}
+
+/// 편집기에서 보여 줄 자리
+struct FileTarget: Equatable {
+    let path: String
+    let line: Int
+    let column: Int
+    let id = UUID()
 }
 
 /// 세션 하나의 파일 탭 상태: 펼친 폴더, 고른 파일과 그 내용. 폴더는 펼칠 때 읽는다
@@ -33,16 +50,21 @@ final class FileBrowser: ObservableObject {
     @Published private(set) var expanded: Set<String> = []
     @Published private(set) var selected: String?
     /// 다 읽은 파일과 그 내용 (다른 파일을 고른 직후에는 잠깐 앞의 파일이다)
-    @Published private(set) var shown: (path: String, content: FileContent)?
-    @Published private(set) var size = 0
+    @Published private(set) var shown: (path: String, content: FileContent, stamp: Stamp)?
     @Published private(set) var error: String?
-    /// Markdown·SVG 를 원문으로 보는지
-    @Published var source = false
-    private var stamp: Stamp?
+    @Published var mode = FileMode.view
+    /// 이동해 온 자리 (없으면 그 파일에서 보던 자리)
+    @Published private(set) var target: FileTarget?
+    /// 뒤로·앞으로
+    private struct Place { let path: String; var line: Int?; var column: Int? }
+    @Published private var places: [Place] = []
+    @Published private var at = -1
+    private var project: ScriptProject?
+    private var projectTask: Task<Void, Never>?
     private var loading: Task<Void, Never>?
     private var watcher: FolderWatcher?
 
-    private struct Stamp: Equatable { let modified: Date?; let size: Int }
+    struct Stamp: Equatable { let modified: Date?; let size: Int }
 
     init(root: String) { self.root = root }
 
@@ -71,7 +93,7 @@ final class FileBrowser: ObservableObject {
     /// 펼친 폴더와 보던 파일을 다시 읽는다 (바뀐 것만 화면에 반영)
     func refresh() {
         for dir in [root] + expanded { read(dir) }
-        if let selected { load(selected, again: true) }
+        if let selected { load(selected, again: true); updateProject(selected) }
     }
 
     // MARK: 폴더
@@ -115,20 +137,86 @@ final class FileBrowser: ObservableObject {
 
     func select(_ path: String) {
         guard path != selected else { return }
-        selected = path
-        load(path, again: false)
+        visit(Place(path: path))
+        show(path, nil)
     }
+
+    /// 편집기에서 정의·참조로 이동. from 은 떠나는 자리 (뒤로 가면 돌아온다)
+    func jump(to path: String, line: Int, column: Int, from: (line: Int, column: Int)?) {
+        if at >= 0, let from { places[at].line = from.line; places[at].column = from.column }
+        visit(Place(path: path, line: line, column: column))
+        show(path, FileTarget(path: path, line: line, column: column))
+    }
+
+    private func visit(_ p: Place) {
+        places = Array((places.prefix(at + 1) + [p]).suffix(100))
+        at = places.count - 1
+    }
+
+    var canGoBack: Bool { at > 0 }
+    var canGoForward: Bool { at < places.count - 1 }
+    func go(_ step: Int) {
+        guard places.indices.contains(at + step) else { return }
+        at += step
+        let p = places[at]
+        show(p.path, p.line.map { FileTarget(path: p.path, line: $0, column: p.column ?? 1) })
+    }
+
+    private func show(_ path: String, _ target: FileTarget?) {
+        self.target = target
+        if path == selected {
+            if target != nil, shown?.content.modes.contains(.source) == true { mode = .source }
+            return
+        }
+        selected = path
+        reveal(path)
+        load(path, again: false)
+        updateProject(path)
+    }
+
+    /// 트리에서 파일이 보이게 위 폴더들을 펼친다
+    private func reveal(_ path: String) {
+        guard path.hasPrefix(root + "/") else { return }
+        for d in ScriptProject.parents(of: path, upTo: root) where d != root && !expanded.contains(d) { expanded.insert(d); read(d) }
+    }
+
+    /// TypeScript·JavaScript 를 보는 동안 프로젝트의 다른 파일을 편집기에 넣어 둔다 (바뀐 것만)
+    private func updateProject(_ path: String) {
+        guard ScriptProject.handles(path), CodeViewer.available, projectTask == nil else { return }
+        let top = root, old = project
+        projectTask = Task {
+            let (new, changed, removed) = await Task.detached(priority: .utility) { () -> (ScriptProject, [String: String], [String]) in
+                let root = ScriptProject.root(for: path, in: top)
+                // node_modules 안으로 이동했으면 보던 프로젝트를 그대로 쓴다
+                let new = ScriptProject.scan(path.contains("/node_modules/") ? old?.root ?? root : root, top: top)
+                let before = old?.root == new.root ? old?.files ?? [:] : [:]
+                var changed: [String: String] = [:]
+                for (f, s) in new.files where before[f] != s { changed[f] = FileManager.default.contents(atPath: f).flatMap(Self.decode) }
+                return (new, changed, before.keys.filter { new.files[$0] == nil })
+            }.value
+            let fresh = project?.root != new.root
+            project = new
+            CodeViewer.shared.setProject(new, owner: self, changed: changed, removed: removed, fresh: fresh)
+            // 잦은 변경은 묶어서 반영
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            projectTask = nil
+            if let s = selected, s != path, ScriptProject.handles(s), ScriptProject.root(for: s, in: top) != new.root, !s.contains("/node_modules/") { updateProject(s) }
+        }
+    }
+
+    /// 다른 세션이 편집기를 쓰고 돌아왔을 때 프로젝트를 처음부터 다시 넣는다
+    func forgetProject() { project = nil }
 
     private func load(_ path: String, again: Bool) {
         loading?.cancel()
-        let old = again && shown?.path == path ? stamp : nil
+        let old = again && shown?.path == path ? shown?.stamp : nil
         loading = Task {
             let r = await Task.detached(priority: .userInitiated) { Self.read(path, unless: old) }.value
             guard !Task.isCancelled, selected == path, let r else { return }
-            stamp = r.stamp
-            size = r.stamp.size
-            if shown?.path != path { source = false }
-            shown = (path, r.content)
+            let modes = r.content.modes
+            if target?.path == path, modes.contains(.source) { mode = .source }
+            else if shown?.path != path || !modes.contains(mode) { mode = modes.first ?? .view }
+            shown = (path, r.content, r.stamp)
         }
     }
 
@@ -147,12 +235,12 @@ final class FileBrowser: ObservableObject {
         let ext = url.pathExtension.lowercased()
         let isImage = images.contains(ext)
         let limit = isImage ? maxImage : maxText
-        guard stamp.size <= limit else { return (stamp, .notice("파일이 너무 커서 보여 주지 않아요 (\(limit / 1024 / 1024)MB 까지).")) }
+        guard stamp.size <= limit else { return (stamp, .binary) }
         guard let data = try? Data(contentsOf: url) else { return (stamp, .notice("파일을 읽지 못했어요. 권한이 없을 수 있어요.")) }
         if isImage, let img = NSImage(data: data), img.isValid {
             return (stamp, .image(img, source: ext == "svg" ? String(decoding: data, as: UTF8.self) : nil))
         }
-        guard let text = decode(data) else { return (stamp, .notice("글이 아닌 파일이라 보여 줄 수 없어요.")) }
+        guard let text = decode(data) else { return (stamp, .binary) }
         return (stamp, ["md", "markdown"].contains(ext) ? .markdown(text) : .code(text))
     }
 

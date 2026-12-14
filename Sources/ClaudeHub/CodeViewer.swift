@@ -17,7 +17,12 @@ final class CodeViewer: NSObject, ObservableObject {
     @Published private(set) var language = ""
     @Published private(set) var error: String?
     private(set) var ready = false
-    private var wanted: (path: String, text: String)?
+    private var wanted: (path: String, text: String, target: FileTarget?)?
+    private var revealed: UUID?
+    /// 지금 편집기를 쓰는 파일 탭
+    private weak var files: FileBrowser?
+    private weak var projectOwner: FileBrowser?
+    private var whenReady: (() -> Void)?
 
     private override init() {
         let config = WKWebViewConfiguration()
@@ -26,6 +31,7 @@ final class CodeViewer: NSObject, ObservableObject {
         web = WKWebView(frame: .zero, configuration: config)
         super.init()
         config.userContentController.add(self, name: "hub")
+        config.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "read")
         web.navigationDelegate = self
         web.setValue(false, forKey: "drawsBackground")
         // 시험 인스턴스는 다른 창에 가려진 채로 찍으므로, 가려져도 계속 그리게 한다
@@ -36,27 +42,69 @@ final class CodeViewer: NSObject, ObservableObject {
 
     private func load() {
         ready = false
+        projectOwner?.forgetProject()
+        projectOwner = nil
         web.load(URLRequest(url: URL(string: Self.scheme + "://app/index.html")!))
     }
 
-    func show(path: String, text: String) {
-        wanted = (path, text)
+    func show(path: String, text: String, target: FileTarget?, in files: FileBrowser) {
+        self.files = files
+        if let w = wanted, w.path == path, w.text == text, w.target == target { return }
+        wanted = (path, text, target?.path == path ? target : nil)
         push()
     }
 
     private func push() {
         guard ready, let w = wanted else { return }
+        // 같은 자리로는 한 번만 옮긴다 (내용이 바뀌어 다시 보여 줄 때는 보던 곳을 지킨다)
+        var at: [Int] = []
+        if let t = w.target, t.id != revealed { revealed = t.id; at = [t.line, t.column] }
         Task {
-            let r = try? await web.callAsyncJavaScript("return show(path, text)", arguments: ["path": w.path, "text": w.text], contentWorld: .page)
+            let r = try? await web.callAsyncJavaScript("return show(path, text, at)", arguments: ["path": w.path, "text": w.text, "at": at], contentWorld: .page)
             if wanted?.path == w.path { language = r as? String ?? "" }
         }
+    }
+}
+
+extension CodeViewer {
+    /// TypeScript 분석기에 프로젝트 파일을 넣는다. 다른 세션의 프로젝트가 들어 있었으면 비우고 새로 넣는다
+    func setProject(_ p: ScriptProject, owner: FileBrowser, changed: [String: String], removed: [String], fresh: Bool) {
+        // 아직 편집기가 뜨는 중이면 다 뜬 뒤에 넣는다
+        guard ready else {
+            whenReady = { [weak self, weak owner] in if let owner { self?.setProject(p, owner: owner, changed: changed, removed: removed, fresh: fresh) } }
+            return
+        }
+        if let o = projectOwner, o !== owner { o.forgetProject() }
+        projectOwner = owner
+        guard fresh || !changed.isEmpty || !removed.isEmpty else { return }
+        web.callAsyncJavaScript("setProject(root, options, changed, removed, fresh)", arguments: [
+            "root": p.root, "options": p.options, "changed": changed, "removed": removed, "fresh": fresh,
+        ], in: nil, in: .page)
+    }
+}
+
+extension CodeViewer: WKScriptMessageHandlerWithReply {
+    /// 미리보기 창에 띄울 다른 파일의 내용
+    func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage, replyHandler: @escaping (Any?, String?) -> Void) {
+        guard let path = m.body as? String, (try? URL(fileURLWithPath: path).resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]))
+            .map({ $0.isRegularFile == true && $0.fileSize ?? 0 < 5 << 20 }) == true else { replyHandler(nil, "읽을 수 없는 파일"); return }
+        replyHandler(FileManager.default.contents(atPath: path).flatMap(FileBrowser.decode), nil)
     }
 }
 
 extension CodeViewer: WKScriptMessageHandler, WKNavigationDelegate {
     func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
         guard let o = m.body as? [String: Any] else { return }
-        if o["ready"] != nil { ready = true; error = nil; push() } else if let e = o["error"] as? String { error = e }
+        if o["ready"] != nil { 
+            ready = true; error = nil; push()
+            // 웹 화면이 다시 뜬 것이면 프로젝트도 다시 넣는다
+            if let w = whenReady { whenReady = nil; w() } else { files?.refresh() }
+        } 
+        else if let e = o["error"] as? String { error = e }
+        else if let p = o["open"] as? String, let at = o["at"] as? [Int], at.count == 2 {
+            let from = o["from"] as? [Int] ?? []
+            files?.jump(to: p, line: at[0], column: at[1], from: from.count == 2 ? (from[0], from[1]) : nil)
+        }
     }
 
     /// 편집기 화면 밖으로는 이동하지 않는다. 코드 안의 링크(⌘클릭)는 브라우저로 연다
@@ -96,6 +144,7 @@ private final class EditorFiles: NSObject, WKURLSchemeHandler {
 struct CodeView: NSViewRepresentable {
     let path: String
     let text: String
+    @ObservedObject var files: FileBrowser
 
     func makeNSView(context: Context) -> NSView { NSView() }
     func updateNSView(_ v: NSView, context: Context) {
@@ -105,7 +154,7 @@ struct CodeView: NSViewRepresentable {
             web.autoresizingMask = [.width, .height]
             v.addSubview(web)
         }
-        CodeViewer.shared.show(path: path, text: text)
+        CodeViewer.shared.show(path: path, text: text, target: files.target, in: files)
     }
     static func dismantleNSView(_ v: NSView, coordinator: ()) {
         v.subviews.forEach { $0.removeFromSuperview() }

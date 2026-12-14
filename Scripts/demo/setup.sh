@@ -16,7 +16,7 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 export GIT_AUTHOR_NAME="Demo" GIT_AUTHOR_EMAIL="demo@example.com" GIT_COMMITTER_NAME="Demo" GIT_COMMITTER_EMAIL="demo@example.com"
 c() { # c <날짜(일 전)> <메시지> [파일 내용 추가할 파일]
   local d=$(( $(date +%s) - $1 * 86400 - RANDOM % 7200 ))
-  echo "$2" >> "${3:-CHANGELOG.md}"; git add -A
+  case "${3:-}" in *.ts) echo "// $2" >> "$3" ;; *) echo "$2" >> "${3:-CHANGELOG.md}" ;; esac; git add -A
   GIT_AUTHOR_DATE="$d +0900" GIT_COMMITTER_DATE="$d +0900" git commit -qm "$2"
 }
 
@@ -58,7 +58,8 @@ cat > docs/cart-flow.svg <<'M'
 </svg>
 M
 cat > src/components/ProductCard.tsx <<'M'
-import { useCart } from '../cart/useCart'
+import { useCart } from '@/cart/useCart'
+import { formatPrice } from '../lib/format'
 
 interface Product {
   id: string
@@ -82,9 +83,27 @@ export function ProductCard({ product }: { product: Product }) {
     </article>
   )
 }
+M
+mkdir -p src/lib src/cart
+cat > src/cart/useCart.ts <<'M'
+import { useState } from 'react'
 
-const formatPrice = (value: number): string =>
-  new Intl.NumberFormat('ko-KR', { style: 'currency', currency: 'KRW' }).format(value)
+export interface CartItem { id: string; price: number; qty: number }
+
+/** 상품 하나의 장바구니 상태 */
+export function useCart(id: string) {
+  const [items, setItems] = useState<Record<string, CartItem>>({})
+  const quantity = items[id]?.qty ?? 0
+  const add = (p: { id: string; price: number }) =>
+    setItems(prev => ({ ...prev, [p.id]: { ...p, qty: quantity + 1 } }))
+  return { items, add, quantity }
+}
+M
+cat > src/lib/format.ts <<'M'
+/** 원화 표시: 12000 → ₩12,000 */
+export function formatPrice(value: number): string {
+  return new Intl.NumberFormat('ko-KR', { style: 'currency', currency: 'KRW' }).format(value)
+}
 M
 printf '{\n  // 경로 별칭\n  "compilerOptions": { "strict": true, "jsx": "react-jsx", "paths": { "@/*": ["./src/*"] } }\n}\n' > tsconfig.json
 c 20 "chore: 프로젝트 초기 설정"
