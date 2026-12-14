@@ -434,6 +434,7 @@ private func followTranscript<R: Sendable, T: Sendable>(
 private struct MessageRow: View {
     let item: ConversationItem
     @State private var open = false
+    @State private var hovering = false
 
     static let mono = Font.system(size: 13, design: .monospaced)
     static let dim = SwiftUI.Color(nsColor: Theme.foreground).opacity(0.55)
@@ -452,6 +453,16 @@ private struct MessageRow: View {
             .background(SwiftUI.Color.white.opacity(0.08))
         case .assistant:
             bullet(.white) { MarkdownText(text: item.text).font(Self.mono) }
+                // 마우스를 올리면 오른쪽 위에 답변 전체를 원문으로 복사하는 버튼
+                .overlay(alignment: .topTrailing) {
+                    if hovering {
+                        CopyMarkdownButton(title: "답변 복사", source: item.text)
+                            .padding(.horizontal, 8).padding(.vertical, 4)
+                            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
+                    }
+                }
+                .contentShape(Rectangle())
+                .onHover { hovering = $0 }
         case .tool:
             // 결과가 아직 없으면(실행 중) 흐린 점
             bullet(item.output.map { $0.error ? .red : .green } ?? Self.dim) {
@@ -652,9 +663,22 @@ enum HistoryTree {
 
 extension View {
     /// 링크처럼 손가락 커서 (macOS 13 에서도 되게 NSCursor 로)
-    func pointingHandCursor() -> some View {
-        onHover { inside in
-            if inside { NSCursor.pointingHand.push() } else { NSCursor.pop() }
-        }
+    func pointingHandCursor() -> some View { modifier(PointingHand()) }
+}
+
+private struct PointingHand: ViewModifier {
+    @State private var pushed = false
+
+    func body(content: Content) -> some View {
+        content
+            .onHover { set($0) }
+            // 마우스가 올라간 채 사라지면 onHover(false) 가 오지 않아 커서가 남는다
+            .onDisappear { set(false) }
+    }
+
+    private func set(_ on: Bool) {
+        guard on != pushed else { return }
+        pushed = on
+        if on { NSCursor.pointingHand.push() } else { NSCursor.pop() }
     }
 }

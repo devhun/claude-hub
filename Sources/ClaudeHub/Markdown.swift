@@ -17,11 +17,15 @@ struct MarkdownText: View {
     @ViewBuilder private func view(_ block: Markdown.Block) -> some View {
         switch block {
         case .heading(let level, let s):
-            // 바깥 글꼴(터미널 흉내면 고정폭)을 그대로 두고 굵게만
-            Text(Markdown.inline(s))
-                .bold()
-                .underline(level == 1)
-                .padding(.top, 4)
+            // 본문(13pt)의 **굵게** 와 구분되게 단계마다 크기를 달리한다. 큰 제목 둘은 밑에 줄도 긋는다
+            VStack(alignment: .leading, spacing: 5) {
+                Text(Markdown.inline(s))
+                    .font(.system(size: Self.headingSize(level), weight: .bold, design: .monospaced))
+                if level <= 2 {
+                    Rectangle().fill(SwiftUI.Color.primary.opacity(0.15)).frame(height: 1)
+                }
+            }
+            .padding(.top, level <= 2 ? 12 : 8)
         case .paragraph(let s):
             InlineText(Markdown.inline(s))
         case .list(let items):
@@ -40,27 +44,26 @@ struct MarkdownText: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(SwiftUI.Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
+        case .markdown(let source):
+            VStack(alignment: .leading, spacing: 4) {
+                MarkdownText(text: source)
+                    .padding(10)
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(SwiftUI.Color.primary.opacity(0.15)))
+                CopyMarkdownButton(title: "원문 복사", source: source)
+            }
         case .table(let header, let rows, let source):
             VStack(alignment: .leading, spacing: 4) {
-                ScrollView(.horizontal) {
-                    Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
-                        GridRow {
-                            ForEach(header.indices, id: \.self) { i in cell(header[i], bold: true) }
-                        }
-                        .background(SwiftUI.Color.primary.opacity(0.08))
-                        ForEach(rows.indices, id: \.self) { r in
-                            Divider().gridCellUnsizedAxes(.horizontal)
-                            GridRow {
-                                ForEach(header.indices, id: \.self) { i in
-                                    cell(i < rows[r].count ? rows[r][i] : "", bold: false)
-                                }
-                            }
+                TableLayout(columns: header.count) {
+                    ForEach(header.indices, id: \.self) { i in cell(header[i], row: 0) }
+                    ForEach(rows.indices, id: \.self) { r in
+                        ForEach(header.indices, id: \.self) { i in
+                            cell(i < rows[r].count ? rows[r][i] : "", row: r + 1)
                         }
                     }
-                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(SwiftUI.Color.primary.opacity(0.15)))
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
                 }
-                CopyTableButton(source: source)
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(SwiftUI.Color.primary.opacity(0.15)))
+                CopyMarkdownButton(title: "표 복사", source: source)
             }
         case .quote(let s):
             InlineText(Markdown.inline(s))
@@ -72,19 +75,100 @@ struct MarkdownText: View {
         }
     }
 
-    private func cell(_ s: String, bold: Bool) -> some View {
+    private static func headingSize(_ level: Int) -> CGFloat {
+        switch level {
+        case 1: return 20
+        case 2: return 17
+        case 3: return 15
+        default: return 14
+        }
+    }
+
+    /// 표 한 칸. 칸을 꽉 채워 바탕과 윗줄을 그리므로 옆 칸과 이어져 보인다
+    private func cell(_ s: String, row: Int) -> some View {
         InlineText(Markdown.inline(s))
-            .fontWeight(bold ? .semibold : .regular)
-            .padding(.horizontal, 10).padding(.vertical, 5)
-            .frame(maxWidth: 420, alignment: .leading)
-            .fixedSize(horizontal: false, vertical: true)
+            .fontWeight(row == 0 ? .semibold : .regular)
+            .padding(.horizontal, 10).padding(.vertical, 6)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(SwiftUI.Color.primary.opacity(row == 0 ? 0.08 : 0))
+            .overlay(alignment: .top) {
+                if row > 0 { Rectangle().fill(SwiftUI.Color.primary.opacity(0.12)).frame(height: 1) }
+            }
     }
 }
 
-/// 표를 Markdown 원문으로 복사
-private struct CopyTableButton: View {
+/// 표 배치: 열 너비를 글 길이와 쓸 수 있는 너비로 나누고, 줄 높이는 그 줄에서 가장 높은 칸에 맞춘다.
+/// (Grid 는 접히는 글의 높이를 한 줄로 계산해 줄이 겹쳤다)
+private struct TableLayout: Layout {
+    let columns: Int
+
+    struct Cache {
+        var ideal: [CGFloat] = []
+        var width: CGFloat = -1
+        var widths: [CGFloat] = []
+        var heights: [CGFloat] = []
+    }
+
+    func makeCache(subviews: Subviews) -> Cache { Cache() }
+    func updateCache(_ cache: inout Cache, subviews: Subviews) { cache = Cache() }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
+        measure(proposal.width ?? .infinity, subviews, &cache)
+        return CGSize(width: cache.widths.reduce(0, +), height: cache.heights.reduce(0, +))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
+        measure(proposal.width ?? .infinity, subviews, &cache)
+        var y = bounds.minY
+        for (r, h) in cache.heights.enumerated() {
+            var x = bounds.minX
+            for (c, w) in cache.widths.enumerated() where r * columns + c < subviews.count {
+                subviews[r * columns + c].place(at: CGPoint(x: x, y: y), anchor: .topLeading,
+                                                proposal: ProposedViewSize(width: w, height: h))
+                x += w
+            }
+            y += h
+        }
+    }
+
+    private func measure(_ width: CGFloat, _ subviews: Subviews, _ cache: inout Cache) {
+        guard columns > 0, cache.width != width else { return }
+        if cache.ideal.isEmpty {
+            cache.ideal = Array(repeating: 0, count: columns)
+            for (i, v) in subviews.enumerated() {
+                cache.ideal[i % columns] = max(cache.ideal[i % columns], ceil(v.sizeThatFits(.unspecified).width))
+            }
+        }
+        cache.width = width
+        cache.widths = Self.fit(cache.ideal, into: width)
+        cache.heights = stride(from: 0, to: subviews.count, by: columns).map { start in
+            (start..<min(start + columns, subviews.count)).map { i in
+                ceil(subviews[i].sizeThatFits(ProposedViewSize(width: cache.widths[i - start], height: nil)).height)
+            }.max() ?? 0
+        }
+    }
+
+    /// 모두 들어가면 글 길이 그대로, 넘치면 짧은 열은 그대로 두고 긴 열끼리 남은 너비를 똑같이 나눈다
+    static func fit(_ ideal: [CGFloat], into width: CGFloat) -> [CGFloat] {
+        guard ideal.reduce(0, +) > width else { return ideal }
+        var out = ideal
+        var left = width
+        var count = ideal.count
+        for i in ideal.indices.sorted(by: { ideal[$0] < ideal[$1] }) {
+            out[i] = min(ideal[i], max(40, floor(left / CGFloat(count))))
+            left -= out[i]
+            count -= 1
+        }
+        return out
+    }
+}
+
+/// 표나 답변을 Markdown 원문으로 복사
+struct CopyMarkdownButton: View {
+    let title: String
     let source: String
     @State private var done = false
+    @State private var hovering = false
 
     var body: some View {
         Button {
@@ -92,11 +176,19 @@ private struct CopyTableButton: View {
             done = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { done = false }
         } label: {
-            Label(done ? "복사했어요" : "표 복사", systemImage: done ? "checkmark" : "doc.on.doc")
-                .font(.caption).foregroundStyle(.secondary)
+            // 마우스를 올리면 링크처럼 파란 글자와 밑줄
+            Label {
+                Text(done ? "복사했어요" : title).underline(hovering)
+            } icon: {
+                Image(systemName: done ? "checkmark" : "doc.on.doc")
+            }
+                .font(.caption)
+                .foregroundStyle(hovering ? SwiftUI.Color(nsColor: .linkColor) : SwiftUI.Color.secondary)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .pointingHandCursor()
         .hint("Markdown 원문으로 복사해요")
     }
 }
@@ -107,15 +199,24 @@ enum Markdown {
         case paragraph(String)
         case list([(level: Int, marker: String, text: String)])
         case code(String)
+        /// ```markdown 코드블록 (원문)
+        case markdown(String)
         /// 머리 칸, 줄, Markdown 원문
         case table([String], [[String]], String)
         case quote(String)
         case rule
     }
 
+    static let codeColor = NSColor(srgbRed: 0.69, green: 0.73, blue: 0.98, alpha: 1)
+
     static func inline(_ s: String) -> AttributedString {
-        (try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
+        var a = (try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
             ?? AttributedString(s)
+        // 바탕 글꼴이 이미 고정폭이라 `코드` 는 터미널처럼 색으로 구분한다
+        for run in a.runs where run.inlinePresentationIntent?.contains(.code) == true && run.link == nil {
+            a[run.range].foregroundColor = SwiftUI.Color(nsColor: codeColor)
+        }
+        return a
     }
 
     static func blocks(_ text: String) -> [Block] {
@@ -134,13 +235,25 @@ enum Markdown {
             // 코드 블록
             if t.hasPrefix("```") {
                 flush()
+                // 닫는 줄은 여는 줄만큼 이상의 ` 로만 되어 있다 (````markdown 안의 ``` 는 내용)
+                let ticks = t.prefix(while: { $0 == "`" }).count
+                let language = t.dropFirst(ticks).trimmingCharacters(in: .whitespaces).lowercased()
                 var code: [String] = []
                 i += 1
-                while i < lines.count, !lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("```") {
+                while i < lines.count {
+                    let c = lines[i].trimmingCharacters(in: .whitespaces)
+                    if c.count >= ticks, c.allSatisfy({ $0 == "`" }) { break }
                     code.append(lines[i]); i += 1
                 }
-                out.append(.code(code.joined(separator: "\n")))
                 i += 1
+                let source = code.joined(separator: "\n")
+                if language == "markdown" || language == "md" {
+                    // 복사하기 좋게 코드블록에 넣은 Markdown: 해석해서 그린다. 표 하나뿐이면 보통 표와 똑같이
+                    let inner = blocks(source)
+                    if inner.count == 1, case .table = inner[0] { out.append(inner[0]) } else { out.append(.markdown(source)) }
+                } else {
+                    out.append(.code(source))
+                }
                 continue
             }
             // 표: | 로 시작하는 줄 다음이 구분 줄(|---|)
@@ -241,6 +354,8 @@ struct InlineText: View {
     var body: some View {
         if text.runs.contains(where: { $0.link != nil }) {
             LinkTextView(text: text)
+                // NSTextView 는 글자 기준선을 알려 주지 않아 앞의 점·목록 기호가 어긋난다
+                .alignmentGuide(.firstTextBaseline) { _ in LinkTextView.baseline }
         } else {
             Text(text)
         }
@@ -250,6 +365,7 @@ struct InlineText: View {
 /// 지난 대화 화면(고정폭 13pt·터미널 글자색) 기준으로 그린다
 private struct LinkTextView: NSViewRepresentable {
     let text: AttributedString
+    static let baseline = NSLayoutManager().defaultBaselineOffset(for: .monospacedSystemFont(ofSize: 13, weight: .regular))
 
     func makeNSView(context: Context) -> NSTextView {
         let v = NSTextView()
@@ -275,11 +391,11 @@ private struct LinkTextView: NSViewRepresentable {
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView v: NSTextView, context: Context) -> CGSize? {
         guard let container = v.textContainer, let layout = v.layoutManager else { return nil }
-        let width = proposal.width ?? 600
+        let width = proposal.width ?? 100_000
         container.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
         layout.ensureLayout(for: container)
         let used = layout.usedRect(for: container)
-        return CGSize(width: width, height: ceil(used.height))
+        return CGSize(width: min(width, ceil(used.width) + 1), height: ceil(used.height))
     }
 
     /// 굵게·기울임·코드·링크만 옮긴다
@@ -295,7 +411,7 @@ private struct LinkTextView: NSViewRepresentable {
             if intent.contains(.emphasized) {
                 font = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask)
             }
-            var attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: Theme.foreground]
+            var attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: intent.contains(.code) ? Markdown.codeColor : Theme.foreground]
             if let link = run.link { attrs[.link] = link }
             out.append(NSAttributedString(string: String(s[run.range].characters), attributes: attrs))
         }
