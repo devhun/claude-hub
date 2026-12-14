@@ -717,7 +717,7 @@ private struct SessionDetail: View {
             SessionPaneTabs(tab: tab)
             Divider()
             ZStack {
-                // Git 탭을 보는 동안에도 터미널은 그대로 살아 있게 가리기만 한다
+                // 대화·Git 탭을 보는 동안에도 터미널은 그대로 살아 있게 가리기만 한다
                 TerminalHost(terminal: tab.terminal)
                     // 글자가 창·사이드바 가장자리에 붙지 않도록 터미널 둘레에 여백을 둔다
                     .padding(.leading, 12)
@@ -729,9 +729,14 @@ private struct SessionDetail: View {
                             EndedBanner(tab: tab)
                         }
                     }
-                    .opacity(tab.showGit ? 0 : 1)
-                    .allowsHitTesting(!tab.showGit)
-                if tab.showGit {
+                    .opacity(tab.pane == .terminal ? 1 : 0)
+                    .allowsHitTesting(tab.pane == .terminal)
+                if tab.pane == .conversation {
+                    SessionConversationPane(sessionId: tab.sessionId, projectsDir: model.profile(tab.profileId).projectsDir)
+                        .id(tab.id + tab.sessionId)
+                        .background(SwiftUI.Color(nsColor: .windowBackgroundColor))
+                }
+                if tab.pane == .git {
                     SessionGitPane(tab: tab)
                         .background(SwiftUI.Color(nsColor: .windowBackgroundColor))
                 }
@@ -747,20 +752,22 @@ private struct SessionDetail: View {
     }
 }
 
-/// 세션 화면 위 탭: 터미널 / Git (Git 은 세션을 연 폴더 아래의 저장소들)
+/// 세션 화면 위 탭: 터미널 / 대화 / Git (Git 은 세션을 연 폴더 아래의 저장소들)
 private struct SessionPaneTabs: View {
     @ObservedObject var tab: SessionTab
 
     var body: some View {
         HStack(spacing: 2) {
-            item("터미널", icon: "terminal", on: !tab.showGit) { select(git: false) }
-            item("Git", icon: "arrow.triangle.branch", on: tab.showGit) { select(git: true) }
+            item("터미널", icon: "terminal", on: tab.pane == .terminal) { select(.terminal) }
+            item("대화", icon: "text.bubble", on: tab.pane == .conversation) { select(.conversation) }
+                .hint("이 세션의 대화를 표·링크까지 꾸며서 보여 줘요")
+            item("Git", icon: "arrow.triangle.branch", on: tab.pane == .git) { select(.git) }
                 .hint("세션을 연 폴더(\(shortPath(tab.cwd))) 아래의 git 저장소들")
             Spacer()
         }
         .padding(.horizontal, 8).padding(.vertical, 4)
         // ⌘⇧G 로 오가기
-        .background(Button("") { select(git: !tab.showGit) }.keyboardShortcut("g", modifiers: [.command, .shift]).hidden())
+        .background(Button("") { select(tab.pane == .git ? .terminal : .git) }.keyboardShortcut("g", modifiers: [.command, .shift]).hidden())
     }
 
     private func item(_ title: String, icon: String, on: Bool, action: @escaping () -> Void) -> some View {
@@ -775,12 +782,12 @@ private struct SessionPaneTabs: View {
         .buttonStyle(.plain)
     }
 
-    private func select(git: Bool) {
-        tab.showGit = git
+    private func select(_ pane: SessionTab.Pane) {
+        tab.pane = pane
         let t = tab.terminal
         DispatchQueue.main.async {
-            // 터미널로 돌아오면 입력 포커스도 터미널로, Git 을 보면 터미널이 키 입력을 가져가지 않게
-            if git { if t.window?.firstResponder === t { t.window?.makeFirstResponder(nil) } }
+            // 터미널로 돌아오면 입력 포커스도 터미널로, 대화·Git 을 보면 터미널이 키 입력을 가져가지 않게
+            if pane != .terminal { if t.window?.firstResponder === t { t.window?.makeFirstResponder(nil) } }
             else { t.window?.makeFirstResponder(t) }
         }
     }
@@ -846,6 +853,7 @@ private struct SessionStatusBar: View {
                     .hint("이 세션에서 Claude 가 파일에 더하고 지운 줄 수")
                 }
                 Spacer(minLength: 0)
+                artifacts
                 if let st = s.outputStyle, st != "default" {
                     item("text.bubble", st, help: "출력 스타일 (/output-style)")
                 }
@@ -856,6 +864,7 @@ private struct SessionStatusBar: View {
                 Text("모델·컨텍스트는 Claude 가 첫 응답을 하면 표시돼요")
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 0)
+                artifacts
             }
         }
         .font(.callout)
@@ -864,6 +873,12 @@ private struct SessionStatusBar: View {
         .padding(.horizontal, 14)
         .frame(height: 34)
         .background(.bar)
+    }
+
+    /// 이 세션이 올린 아티팩트 메뉴 (터미널·대화·Git 어느 탭에서나)
+    private var artifacts: some View {
+        SessionArtifacts(sessionId: tab.sessionId, projectsDir: model.profile(tab.profileId).projectsDir)
+            .id(tab.id + tab.sessionId)
     }
 
     private func item(_ icon: String, _ text: String, help: String) -> some View {

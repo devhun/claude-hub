@@ -93,11 +93,13 @@ enum Transcript {
         return nil
     }
 
-    static func exists(sessionId: String, in root: URL) -> Bool {
+    static func exists(sessionId: String, in root: URL) -> Bool { file(sessionId: sessionId, in: root) != nil }
+
+    /// 세션의 기록 파일 (아직 대화가 없으면 nil)
+    static func file(sessionId: String, in root: URL) -> URL? {
         let fm = FileManager.default
-        guard let dirs = try? fm.contentsOfDirectory(atPath: root.path) else { return false }
-        return dirs.contains {
-            fm.fileExists(atPath: root.appendingPathComponent("\($0)/\(sessionId).jsonl").path)
-        }
+        guard let dirs = try? fm.contentsOfDirectory(atPath: root.path) else { return nil }
+        return dirs.lazy.map { root.appendingPathComponent("\($0)/\(sessionId).jsonl") }
+            .first { fm.fileExists(atPath: $0.path) }
     }
 }

@@ -8,6 +8,8 @@ struct ToolOutput {
         case added(Int, String)
         case removed(Int, String)
         case context(Int, String)
+        /// 누르면 여는 링크 (아티팩트)
+        case link(String, URL)
     }
     /// 첫 줄 요약 (예: Read 84 lines). 없으면 lines 만
     var summary: String?
@@ -30,105 +32,114 @@ struct ConversationItem: Identifiable {
 /// 대화 기록(jsonl)에서 사람이 읽을 대화를 뽑아 Claude Code 터미널 화면처럼 꾸민다.
 /// 요청·답변·도구 사용과 그 결과를 남기고, 생각·시스템 메시지·하위 에이전트 대화는 뺀다
 enum Conversation {
-    /// 끝에서 이만큼만 읽는다 (기록 파일은 수백 MB 까지 커진다)
-    static let tailBytes = 4 * 1024 * 1024
-    static let maxItems = 500
     /// 명령 출력은 앞 몇 줄만, diff 는 조금 더
     static let outputLines = 4
     static let diffLines = 40
 
-    struct Result {
+    struct Result: @unchecked Sendable {
         let items: [ConversationItem]
-        /// 파일이 커서 앞부분을 읽지 않았거나 항목이 많아 잘랐는지
-        let truncated: Bool
     }
 
-    static func load(_ url: URL) -> Result {
-        guard let h = try? FileHandle(forReadingFrom: url) else { return Result(items: [], truncated: false) }
-        defer { try? h.close() }
-        let size = (try? h.seekToEnd()) ?? 0
-        var truncated = false
-        if size > UInt64(tailBytes) {
-            try? h.seek(toOffset: size - UInt64(tailBytes))
-            truncated = true
-        } else {
-            try? h.seek(toOffset: 0)
-        }
-        let data = h.readDataToEndOfFile()
-        var lines = data.split(separator: UInt8(ascii: "\n"))
-        // 중간부터 읽었으면 첫 줄은 잘린 줄이다
-        if truncated, !lines.isEmpty { lines.removeFirst() }
+    static func load(_ url: URL) -> Result { Reader(url).read() }
 
-        var items: [ConversationItem] = []
-        // tool_use id → (items 위치, 도구 이름, 입력)
-        var tools: [String: (index: Int, name: String, input: [String: Any])] = [:]
-        for line in lines {
-            guard let o = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
+    /// 기록 파일을 처음부터 끝까지 읽고, 다시 부르면 그 뒤로 늘어난 줄만 이어 읽는다.
+    /// 한 번에 한 곳에서만 부른다 (앞의 read 가 끝난 뒤 다음 read)
+    final class Reader: @unchecked Sendable {
+        private let url: URL
+        /// 여기까지 읽었다 (늘 줄 처음)
+        private var offset = 0
+        private var items: [ConversationItem] = []
+        /// tool_use id → (items 위치, 도구 이름, 입력)
+        private var tools: [String: (index: Int, name: String, input: [String: Any])] = [:]
+
+        init(_ url: URL) { self.url = url }
+
+        func read() -> Result {
+            guard let data = try? Data(contentsOf: url, options: .alwaysMapped) else { return Result(items: items) }
+            // 파일이 줄었으면 새로 쓴 것이라 처음부터 다시
+            if data.count < offset { offset = 0; items = []; tools = [:] }
+            let newline = UInt8(ascii: "\n")
+            data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+                guard let base = raw.baseAddress else { return }
+                while offset < raw.count {
+                    // 줄바꿈이 아직 없는 끝줄은 쓰는 중일 수 있으니 다음에 읽는다
+                    guard let nl = memchr(base + offset, Int32(newline), raw.count - offset) else { break }
+                    let end = base.distance(to: UnsafeRawPointer(nl))
+                    let line = UnsafeRawBufferPointer(rebasing: raw[offset..<end])
+                    offset = end + 1
+                    // 대화가 아닌 줄(요청 원문 등)이 파일의 대부분이라 JSON 으로 풀기 전에 거른다
+                    guard Self.contains(line, "\"type\":\"user\"") || Self.contains(line, "\"type\":\"assistant\"")
+                            || Self.contains(line, "\"type\": \"user\"") || Self.contains(line, "\"type\": \"assistant\"")
+                    else { continue }
+                    autoreleasepool { add(Data(line)) }
+                }
+            }
+            return Result(items: items)
+        }
+
+        private static func contains(_ line: UnsafeRawBufferPointer, _ s: String) -> Bool {
+            guard let base = line.baseAddress else { return false }
+            return s.withCString { memmem(base, line.count, $0, strlen($0)) != nil }
+        }
+
+        private func append(_ kind: ConversationItem.Kind, _ text: String) {
+            items.append(ConversationItem(id: items.count, kind: kind, text: text))
+        }
+
+        private func add(_ line: Data) {
+            guard let o = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
                   let type = o["type"] as? String, type == "user" || type == "assistant",
                   o["isSidechain"] as? Bool != true, o["isMeta"] as? Bool != true,
                   let message = o["message"] as? [String: Any]
-            else { continue }
+            else { return }
             let cwd = o["cwd"] as? String ?? ""
+            let blocks = message["content"] as? [[String: Any]] ?? []
             // 컨텍스트가 넘쳐 대화를 압축할 때 Claude Code 가 user 메시지로 넣는 이전 대화 요약 (사람이 쓴 글이 아님)
             if o["isCompactSummary"] as? Bool == true {
-                let text = (message["content"] as? String)
-                    ?? (message["content"] as? [[String: Any]])?.compactMap { $0["text"] as? String }.joined(separator: "\n")
-                    ?? ""
-                items.append(ConversationItem(id: items.count, kind: .summary, text: text))
-                continue
+                append(.summary, (message["content"] as? String)
+                    ?? blocks.compactMap { $0["text"] as? String }.joined(separator: "\n"))
+                return
             }
             if type == "user" {
                 if let s = message["content"] as? String {
-                    if let u = userText(s) { items.append(ConversationItem(id: items.count, kind: u.0, text: u.1)) }
-                    continue
+                    if let u = userText(s) { append(u.0, u.1) }
+                    return
                 }
-                for b in message["content"] as? [[String: Any]] ?? [] {
+                for b in blocks {
                     switch b["type"] as? String {
                     case "text":
-                        if let t = b["text"] as? String, let u = userText(t) {
-                            items.append(ConversationItem(id: items.count, kind: u.0, text: u.1))
-                        }
+                        if let t = b["text"] as? String, let u = userText(t) { append(u.0, u.1) }
                     case "tool_result":
                         // 앞에서 나온 도구 사용 줄 아래에 결과를 붙인다
-                        guard let id = b["tool_use_id"] as? String, let t = tools[id] else { continue }
+                        guard let id = b["tool_use_id"] as? String, let t = tools.removeValue(forKey: id) else { continue }
                         items[t.index].output = output(name: t.name, input: t.input, cwd: cwd,
                                                        result: o["toolUseResult"], block: b)
                     default:
                         continue
                     }
                 }
-                continue
+                return
             }
             if let s = message["content"] as? String {
-                if !s.isEmpty { items.append(ConversationItem(id: items.count, kind: .assistant, text: s)) }
-                continue
+                if !s.isEmpty { append(.assistant, s) }
+                return
             }
-            for b in message["content"] as? [[String: Any]] ?? [] {
+            for b in blocks {
                 switch b["type"] as? String {
                 case "text":
                     if let t = (b["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty {
-                        items.append(ConversationItem(id: items.count, kind: .assistant, text: t))
+                        append(.assistant, t)
                     }
                 case "tool_use":
                     let name = b["name"] as? String ?? "Tool"
                     let input = b["input"] as? [String: Any] ?? [:]
                     if let id = b["id"] as? String { tools[id] = (items.count, name, input) }
-                    items.append(ConversationItem(id: items.count, kind: .tool, text: header(name, input, cwd: cwd)))
+                    append(.tool, header(name, input, cwd: cwd))
                 default:
                     continue  // thinking 등
                 }
             }
         }
-        if items.count > maxItems {
-            // id 는 위치라서 잘라 낸 뒤 다시 매긴다
-            items = items.suffix(maxItems).enumerated().map { i, it in
-                var n = ConversationItem(id: i, kind: it.kind, text: it.text)
-                n.output = it.output
-                return n
-            }
-            truncated = true
-        }
-        return Result(items: items, truncated: truncated)
     }
 
     /// 사용자 메시지. 슬래시 명령은 짧게, 명령 출력·시스템 안내는 뺀다
@@ -175,6 +186,10 @@ enum Conversation {
             arg = str("description") ?? ""
         case "TodoWrite": title = "Update Todos"; arg = ""
         case "Skill": title = "Skill"; arg = str("skill") ?? ""
+        case _ where Artifacts.isPublish(name, input):
+            // 아티팩트 올리기: 새로 만들면 제목, 고쳐 올리면 slug 만 있다
+            title = name.hasSuffix("__edit_version") ? "Edit Artifact" : "Publish Artifact"
+            arg = str("title") ?? str("description") ?? str("slug") ?? ""
         default:
             if name.hasPrefix("mcp__") {
                 // mcp__server__tool → server - tool (MCP)
@@ -207,6 +222,9 @@ enum Conversation {
                 .replacingOccurrences(of: "</tool_use_error>", with: ""), limit: outputLines)
             o.error = true
             return o
+        }
+        if Artifacts.isPublish(name, input), let a = Artifacts.parse(name: name, input: input, result: result, content: block["content"]) {
+            return ToolOutput(lines: [.link(a.title ?? a.fallback ?? a.url.absoluteString, a.url)])
         }
         switch name {
         case "Bash":

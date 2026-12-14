@@ -117,6 +117,13 @@ struct HistoryView: View {
                 }
             }
             Spacer(minLength: 0)
+            if let n = model.artifactCounts[p.file.path] {
+                Image(systemName: "doc.richtext")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.top, 1)
+                    .hint("아티팩트 \(n)개를 올린 세션")
+            }
             Text(p.modified, format: .relative(presentation: .numeric))
                 .font(.caption2).foregroundStyle(.secondary)
         }
@@ -135,6 +142,8 @@ private struct ConversationPane: View {
     @EnvironmentObject var model: AppModel
     let past: PastSession
     @State private var result: Conversation.Result?
+    /// 이 세션이 올린 아티팩트 (기록 파일 전체에서 찾는다)
+    @State private var artifacts: [Artifacts.Item] = []
 
     var body: some View {
         VStack(spacing: 0) {
@@ -144,7 +153,7 @@ private struct ConversationPane: View {
                         Text("보여 줄 대화가 없어요").foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
-                        messages(r)
+                        ConversationMessages(result: r)
                     }
                 } else {
                     ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -155,12 +164,14 @@ private struct ConversationPane: View {
                 Label(shortPath(past.cwd), systemImage: "folder")
                     .lineLimit(1).truncationMode(.middle)
                     .hint("폴더: \(past.cwd)")
-                Label(past.modified.formatted(date: .abbreviated, time: .shortened), systemImage: "clock")
+                Label(past.modified.formatted(date: .numeric, time: .shortened), systemImage: "clock")
+                    .lineLimit(1).fixedSize()
                     .hint("마지막 사용")
                 Text(past.sessionId).font(.caption.monospaced()).foregroundStyle(.secondary)
                     .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
                     .hint("세션 ID")
                 Spacer(minLength: 8)
+                if !artifacts.isEmpty { ArtifactMenu(artifacts: artifacts) }
                 Button("Finder") { openInFinder(past.cwd) }
                 Button("이어서 열기") { model.resume(past) }
                     .keyboardShortcut(.defaultAction)
@@ -174,28 +185,248 @@ private struct ConversationPane: View {
         .task {
             let url = past.file
             result = await Task.detached(priority: .userInitiated) { Conversation.load(url) }.value
+            artifacts = await Task.detached(priority: .utility) { Artifacts.find(in: url) }.value
         }
     }
+}
 
-    private func messages(_ r: Conversation.Result) -> some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
-                    if r.truncated {
-                        Text("앞부분은 생략했어요 (최근 대화만 보여 줘요)")
-                            .font(.caption).foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity)
+/// 아티팩트 N ▾ → 제목을 누르면 브라우저로 연다
+struct ArtifactMenu: View {
+    let artifacts: [Artifacts.Item]
+
+    var body: some View {
+        Menu {
+            ForEach(artifacts) { a in
+                Button {
+                    NSWorkspace.shared.open(a.url)
+                } label: {
+                    if let d = a.updated {
+                        Text("\(a.title)  ·  \(d.formatted(date: .abbreviated, time: .shortened))")
+                    } else {
+                        Text(a.title)
                     }
-                    ForEach(r.items) { MessageRow(item: $0).id($0.id) }
                 }
-                .padding(16)
-                .textSelection(.enabled)
-                .foregroundStyle(SwiftUI.Color(nsColor: Theme.foreground))
             }
-            .background(SwiftUI.Color(nsColor: Theme.background))
-            // 열면 마지막 대화가 보이게
-            .onAppear { proxy.scrollTo(r.items.last?.id, anchor: .bottom) }
+            Divider()
+            Button("링크 모두 복사") {
+                copy(artifacts.map { "\($0.title)\n\($0.url.absoluteString)" }.joined(separator: "\n\n"))
+            }
+        } label: {
+            Label("아티팩트 \(artifacts.count)", systemImage: "doc.richtext")
         }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .hint("이 세션이 올린 아티팩트")
+    }
+}
+
+/// 대화 줄 목록. 열면 맨 아래에서 시작하고, 맨 아래를 보고 있을 때만 새 대화를 따라간다
+struct ConversationMessages: View {
+    let result: Conversation.Result
+    @StateObject private var pin = BottomPin()
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 12) {
+                ForEach(result.items) { MessageRow(item: $0) }
+            }
+            .padding(16)
+            .textSelection(.enabled)
+            .foregroundStyle(SwiftUI.Color(nsColor: Theme.foreground))
+            .background(ScrollFinder(pin: pin))
+        }
+        .background(SwiftUI.Color(nsColor: Theme.background))
+        .overlay(alignment: .bottomTrailing) {
+            if !pin.pinned {
+                Button { pin.toBottom() } label: {
+                    Label("맨 아래로", systemImage: "arrow.down")
+                        .font(.callout)
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                        .background(.regularMaterial, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .padding(16)
+            }
+        }
+    }
+}
+
+/// 스크롤을 맨 아래에 붙여 둔다.
+/// LazyVStack 은 안 그린 줄의 높이를 어림하므로 긴 대화에서는 ScrollViewReader 로 맨 아래에 정확히 가지 못한다.
+/// 그래서 실제 NSScrollView 를 보고, 붙어 있는 동안 내용 높이가 바뀔 때마다 다시 맨 아래로 맞춘다
+@MainActor
+private final class BottomPin: ObservableObject {
+    @Published private(set) var pinned = true
+    private weak var scroll: NSScrollView?
+    private var tokens: [NSObjectProtocol] = []
+    private var height: CGFloat = 0
+    private var moving = false
+    private var scheduled = false
+
+    func attach(_ sv: NSScrollView) {
+        guard scroll !== sv, let doc = sv.documentView else { return }
+        detach()
+        scroll = sv
+        sv.contentView.postsBoundsChangedNotifications = true
+        sv.contentView.postsFrameChangedNotifications = true
+        doc.postsFrameChangedNotifications = true
+        func on(_ name: Notification.Name, _ object: AnyObject, _ run: @escaping @MainActor (BottomPin) -> Void) {
+            tokens.append(NotificationCenter.default.addObserver(forName: name, object: object, queue: nil) { [weak self] _ in
+                MainActor.assumeIsolated { if let self { run(self) } }
+            })
+        }
+        // 사람이 스크롤하면 맨 아래인지에 따라 붙이거나 뗀다
+        on(NSScrollView.didLiveScrollNotification, sv) { $0.update() }
+        // 키보드 등 다른 방법의 이동. 내용 높이가 같이 바뀐 것은 배치가 다시 계산된 것이라 무시한다
+        on(NSView.boundsDidChangeNotification, sv.contentView) { p in
+            guard !p.moving, let h = p.scroll?.documentView?.frame.height, h == p.height else { return }
+            p.update()
+        }
+        on(NSView.frameDidChangeNotification, doc) { $0.keep() }
+        on(NSView.frameDidChangeNotification, sv.contentView) { $0.keep() }
+        keep()
+    }
+
+    func detach() {
+        tokens.forEach(NotificationCenter.default.removeObserver)
+        tokens = []
+        scroll = nil
+    }
+
+    func toBottom() {
+        set(true)
+        keep()
+    }
+
+    private var bottom: CGFloat {
+        guard let sv = scroll, let doc = sv.documentView else { return 0 }
+        return max(0, doc.frame.height - sv.contentView.bounds.height)
+    }
+
+    private func update() {
+        guard let sv = scroll else { return }
+        set(sv.contentView.bounds.minY >= bottom - 30)
+    }
+
+    private func set(_ v: Bool) {
+        guard pinned != v else { return }
+        // 화면을 그리는 도중에 바꾸지 않도록 값만 다음 차례에 알린다
+        DispatchQueue.main.async { if self.pinned != v { self.pinned = v; if v { self.keep() } } }
+    }
+
+    /// 붙어 있으면 맨 아래로. 옮기면 새 줄이 그려지며 높이가 또 바뀌고, 그때 다시 불려 끝에 닿는다
+    private func keep() {
+        guard !scheduled else { return }
+        scheduled = true
+        DispatchQueue.main.async {
+            self.scheduled = false
+            guard let sv = self.scroll, let doc = sv.documentView else { return }
+            self.height = doc.frame.height
+            guard self.pinned, abs(sv.contentView.bounds.minY - self.bottom) > 0.5 else { return }
+            self.moving = true
+            sv.contentView.scroll(to: NSPoint(x: 0, y: self.bottom))
+            sv.reflectScrolledClipView(sv.contentView)
+            self.moving = false
+        }
+    }
+}
+
+/// 자기가 들어 있는 NSScrollView 를 찾아 BottomPin 에 알려 준다
+private struct ScrollFinder: NSViewRepresentable {
+    let pin: BottomPin
+
+    final class Finder: NSView {
+        var pin: BottomPin?
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard window != nil else { pin?.detach(); return }
+            DispatchQueue.main.async { [weak self] in
+                if let self, let sv = self.enclosingScrollView { self.pin?.attach(sv) }
+            }
+        }
+        // 글자 선택·링크 클릭을 가로채지 않는다
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+
+    func makeNSView(context: Context) -> Finder {
+        let v = Finder()
+        v.pin = pin
+        return v
+    }
+
+    func updateNSView(_ v: Finder, context: Context) { v.pin = pin }
+}
+
+/// 세션 화면의 대화 탭: 지금 열려 있는 세션의 대화를 기록 파일에서 읽어 보여 준다. 보고 있는 동안 새 내용을 따라 읽는다
+struct SessionConversationPane: View {
+    let sessionId: String
+    let projectsDir: URL
+    @State private var result: Conversation.Result?
+    @State private var checked = false
+
+    var body: some View {
+        Group {
+            if let r = result, !r.items.isEmpty {
+                ConversationMessages(result: r)
+            } else if checked {
+                Text("아직 대화가 없어요").foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .task {
+            await followTranscript(sessionId: sessionId, in: projectsDir, every: 1.5,
+                                   reader: { Conversation.Reader($0) }, read: { $0.read() },
+                                   checked: { checked = true }) { result = $0 }
+        }
+    }
+}
+
+/// 상태 막대의 "아티팩트 N" 메뉴. 세션이 올린 아티팩트가 없으면 아무것도 보이지 않는다
+struct SessionArtifacts: View {
+    let sessionId: String
+    let projectsDir: URL
+    @State private var artifacts: [Artifacts.Item] = []
+
+    var body: some View {
+        ZStack {
+            if !artifacts.isEmpty { ArtifactMenu(artifacts: artifacts) }
+        }
+        .task {
+            await followTranscript(sessionId: sessionId, in: projectsDir, every: 3,
+                                   reader: { Artifacts.Scanner($0) }, read: { $0.read() }) {
+                if artifacts != $0 { artifacts = $0 }
+            }
+        }
+    }
+}
+
+/// 세션 기록 파일이 커질 때마다 reader 로 이어 읽어 update 에 넘긴다. 화면에서 사라지면 task 가 취소되어 멈춘다
+@MainActor
+private func followTranscript<R: Sendable, T: Sendable>(
+    sessionId: String, in root: URL, every seconds: Double,
+    reader make: (URL) -> R, read: @escaping @Sendable (R) -> T,
+    checked: () -> Void = {}, update: (T) -> Void
+) async {
+    var file: URL?
+    var reader: R?
+    var size = -1
+    while !Task.isCancelled {
+        if file == nil {
+            file = await Task.detached { Transcript.file(sessionId: sessionId, in: root) }.value
+        }
+        if let url = file,
+           let now = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int, now != size {
+            size = now
+            let r = reader ?? make(url)
+            reader = r
+            let value = await Task.detached(priority: .userInitiated) { read(r) }.value
+            guard !Task.isCancelled else { return }
+            update(value)
+        }
+        checked()
+        try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
     }
 }
 
@@ -222,7 +453,8 @@ private struct MessageRow: View {
         case .assistant:
             bullet(.white) { MarkdownText(text: item.text).font(Self.mono) }
         case .tool:
-            bullet(item.output?.error == true ? .red : .green) {
+            // 결과가 아직 없으면(실행 중) 흐린 점
+            bullet(item.output.map { $0.error ? .red : .green } ?? Self.dim) {
                 VStack(alignment: .leading, spacing: 2) {
                     title
                     if let o = item.output { ToolOutputView(output: o) }
@@ -303,6 +535,17 @@ private struct ToolOutputView: View {
             diffRow(n, "-", s, SwiftUI.Color(red: 0.45, green: 0.12, blue: 0.12))
         case .context(let n, let s):
             diffRow(n, " ", s, nil)
+        case .link(let title, let url):
+            // 터미널처럼 "⎿ Published 제목" 한 줄, 제목을 누르면 연다
+            HStack(spacing: 8) {
+                Text("Published").foregroundStyle(dim)
+                Link(destination: url) {
+                    Text(title).underline().lineLimit(1)
+                }
+                .foregroundStyle(SwiftUI.Color(nsColor: .linkColor))
+                .pointingHandCursor()
+                .hint(url.absoluteString)
+            }
         }
     }
 
@@ -404,5 +647,14 @@ enum HistoryTree {
             n = merged
         }
         return n
+    }
+}
+
+extension View {
+    /// 링크처럼 손가락 커서 (macOS 13 에서도 되게 NSCursor 로)
+    func pointingHandCursor() -> some View {
+        onHover { inside in
+            if inside { NSCursor.pointingHand.push() } else { NSCursor.pop() }
+        }
     }
 }

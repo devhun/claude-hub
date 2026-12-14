@@ -40,24 +40,27 @@ struct MarkdownText: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(SwiftUI.Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
-        case .table(let header, let rows):
-            ScrollView(.horizontal) {
-                Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
-                    GridRow {
-                        ForEach(header.indices, id: \.self) { i in cell(header[i], bold: true) }
-                    }
-                    .background(SwiftUI.Color.primary.opacity(0.08))
-                    ForEach(rows.indices, id: \.self) { r in
-                        Divider().gridCellUnsizedAxes(.horizontal)
+        case .table(let header, let rows, let source):
+            VStack(alignment: .leading, spacing: 4) {
+                ScrollView(.horizontal) {
+                    Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
                         GridRow {
-                            ForEach(header.indices, id: \.self) { i in
-                                cell(i < rows[r].count ? rows[r][i] : "", bold: false)
+                            ForEach(header.indices, id: \.self) { i in cell(header[i], bold: true) }
+                        }
+                        .background(SwiftUI.Color.primary.opacity(0.08))
+                        ForEach(rows.indices, id: \.self) { r in
+                            Divider().gridCellUnsizedAxes(.horizontal)
+                            GridRow {
+                                ForEach(header.indices, id: \.self) { i in
+                                    cell(i < rows[r].count ? rows[r][i] : "", bold: false)
+                                }
                             }
                         }
                     }
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(SwiftUI.Color.primary.opacity(0.15)))
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
                 }
-                .overlay(RoundedRectangle(cornerRadius: 6).stroke(SwiftUI.Color.primary.opacity(0.15)))
-                .clipShape(RoundedRectangle(cornerRadius: 6))
+                CopyTableButton(source: source)
             }
         case .quote(let s):
             InlineText(Markdown.inline(s))
@@ -78,13 +81,34 @@ struct MarkdownText: View {
     }
 }
 
+/// 표를 Markdown 원문으로 복사
+private struct CopyTableButton: View {
+    let source: String
+    @State private var done = false
+
+    var body: some View {
+        Button {
+            copy(source)
+            done = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { done = false }
+        } label: {
+            Label(done ? "복사했어요" : "표 복사", systemImage: done ? "checkmark" : "doc.on.doc")
+                .font(.caption).foregroundStyle(.secondary)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .hint("Markdown 원문으로 복사해요")
+    }
+}
+
 enum Markdown {
     enum Block {
         case heading(Int, String)
         case paragraph(String)
         case list([(level: Int, marker: String, text: String)])
         case code(String)
-        case table([String], [[String]])
+        /// 머리 칸, 줄, Markdown 원문
+        case table([String], [[String]], String)
         case quote(String)
         case rule
     }
@@ -123,6 +147,7 @@ enum Markdown {
             if t.hasPrefix("|"), i + 1 < lines.count, isSeparator(lines[i + 1]) {
                 flush()
                 let header = cells(t)
+                let first = i
                 var rows: [[String]] = []
                 i += 2
                 while i < lines.count {
@@ -130,7 +155,8 @@ enum Markdown {
                     guard r.hasPrefix("|") else { break }
                     rows.append(cells(r)); i += 1
                 }
-                out.append(.table(header, rows))
+                let source = lines[first..<i].map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: "\n")
+                out.append(.table(header, rows, source))
                 continue
             }
             if t.isEmpty { flush(); i += 1; continue }

@@ -74,11 +74,11 @@ enum Control {
             }
             report("resize \(list.count)")
         case "pane":
-            // 세션 화면 탭 바꾸기 (id=탭 id, git=1 이면 Git 탭, repo=고를 저장소 경로)
+            // 세션 화면 탭 바꾸기 (id=탭 id, git=1 이면 Git 탭, pane=terminal|conversation|git, repo=고를 저장소 경로)
             if let t = model.tabs.first(where: { $0.id == info["id"] }) {
-                t.showGit = info["git"] == "1"
+                t.pane = info["pane"].flatMap(SessionTab.Pane.init) ?? (info["git"] == "1" ? .git : .terminal)
                 if let r = info["repo"] { t.gitRepo = r }
-                report("pane \(t.showGit ? "git" : "terminal") repo=\(t.gitRepo ?? "nil")")
+                report("pane \(t.pane.rawValue) repo=\(t.gitRepo ?? "nil")")
             } else {
                 report("pane 탭 없음")
             }
@@ -86,7 +86,7 @@ enum Control {
             // 상태 막대 브랜치 누르기 (id=탭 id, dir=작업 폴더, 없으면 세션을 연 폴더)
             if let t = model.tabs.first(where: { $0.id == info["id"] }) {
                 model.openGit(dir: info["dir"] ?? t.cwd, tab: t)
-                report("branch \(t.showGit ? "git" : "window") repo=\(t.gitRepo ?? "nil")")
+                report("branch \(t.pane == .git ? "git" : "window") repo=\(t.gitRepo ?? "nil")")
             } else {
                 report("branch 탭 없음")
             }
@@ -95,7 +95,7 @@ enum Control {
             if let id = info["id"] {
                 model.focus(tabId: id)
                 let t = model.tabs.first { $0.id == id }
-                report("focus \(model.selectedId ?? "nil") \(t?.showGit == true ? "git" : "terminal")")
+                report("focus \(model.selectedId ?? "nil") \(t?.pane.rawValue ?? "nil")")
             }
         case "hit":
             // 고른 세션 터미널 한가운데를 누르면 어떤 뷰가 받는지, 첫 응답자는 무엇인지 (클릭이 막혔는지 확인용)

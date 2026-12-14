@@ -28,10 +28,11 @@ private struct HintAnchor: NSViewRepresentable {
 
         override func mouseEntered(with event: NSEvent) {
             pending?.cancel()
+            let panel = HintPanel.shared  // 메뉴가 열리는지 미리 지켜보게 여기서 만든다
             let work = DispatchWorkItem { [weak self] in
                 guard let self, let window = self.window else { return }
                 let rect = window.convertToScreen(self.convert(self.bounds, to: nil))
-                HintPanel.shared.show(self.text, above: rect)
+                panel.show(self.text, above: rect)
             }
             pending = work
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
@@ -58,6 +59,8 @@ private final class HintPanel {
 
     private let panel: NSPanel
     private let label: NSTextField
+    /// 메뉴가 열려 있는 동안은 띄우지 않는다 (같은 높이의 창이라 메뉴 항목을 가린다)
+    private var menuOpen = false
 
     private init() {
         panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
@@ -87,10 +90,19 @@ private final class HintPanel {
             label.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -7),
         ])
         panel.contentView = box
+
+        let center = NotificationCenter.default
+        center.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil) { [weak self] _ in
+            self?.menuOpen = true
+            self?.hide()
+        }
+        center.addObserver(forName: NSMenu.didEndTrackingNotification, object: nil, queue: nil) { [weak self] _ in
+            self?.menuOpen = false
+        }
     }
 
     func show(_ text: String, above anchor: NSRect) {
-        guard !text.isEmpty else { return }
+        guard !text.isEmpty, !menuOpen else { return }
         label.stringValue = text
         label.preferredMaxLayoutWidth = 320
         let size = label.fittingSize

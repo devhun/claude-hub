@@ -28,8 +28,9 @@ final class SessionTab: ObservableObject, Identifiable {
     let profileId: String
     @Published var startError: String?
     let terminal: LocalProcessTerminalView
-    /// 세션 화면에서 보고 있는 탭 (터미널 / Git)
-    @Published var showGit = false
+    /// 세션 화면에서 보고 있는 탭
+    enum Pane: String { case terminal, conversation, git }
+    @Published var pane = Pane.terminal
     /// Git 탭에서 고른 저장소
     @Published var gitRepo: String?
     /// Git 탭 저장소 목록 (탭을 오갈 때 바로 보이도록 남겨 둠)
@@ -108,6 +109,11 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
     /// 기록을 읽는 중이면 겹쳐 읽지 않고, 끝난 뒤 한 번 더 읽는다
     private var pastScanning = false
     private var pastScanAgain = false
+    /// 지난 세션이 올린 아티팩트 수 (기록 파일 경로 → 수, 없으면 값 없음)
+    @Published private(set) var artifactCounts: [String: Int] = [:]
+    /// 아티팩트를 찾아 본 기록 (기록 파일 경로 → 그때의 수정 시각)
+    private var artifactChecked: [String: Date] = [:]
+    private var artifactScanning = false
     /// 최근 세션: 지난 기록 중 최근 7일 이내
     static let recentDays: Double = 7
     var recent: [PastSession] {
@@ -139,7 +145,7 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
             return
         }
         tab.gitRepo = root
-        tab.showGit = true
+        tab.pane = .git
         // Git 을 보는 동안 숨은 터미널이 키 입력을 가져가지 않게
         let t = tab.terminal
         if t.window?.firstResponder === t { t.window?.makeFirstResponder(nil) }
@@ -925,7 +931,7 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
 
     private func focusSelected() {
         // Git 탭을 보고 있으면 숨은 터미널이 키 입력을 가져가지 않게 둔다
-        guard let tab = selected, !tab.showGit else { return }
+        guard let tab = selected, tab.pane == .terminal else { return }
         let t = tab.terminal
         DispatchQueue.main.async { t.window?.makeFirstResponder(t) }
     }
@@ -1199,11 +1205,35 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
                 let filtered = list.filter { !mine.contains($0.sessionId) }
                 if filtered != self.past { self.past = filtered }
                 if !self.pastLoaded { self.pastLoaded = true }
+                self.scanArtifacts()
                 self.pastScanning = false
                 if self.pastScanAgain {
                     self.pastScanAgain = false
                     self.refreshRecent()
                 }
+            }
+        }
+    }
+
+    /// 지난 세션마다 아티팩트가 있는지 최근 것부터 찾는다.
+    /// 기록을 통째로 훑어(1GB 에 몇 초) 목록보다 오래 걸리므로 목록을 보여 준 뒤 따로 하고, 바뀌지 않은 기록은 다시 보지 않는다
+    private func scanArtifacts() {
+        guard !artifactScanning else { return }
+        let todo = past.filter { artifactChecked[$0.file.path] != $0.modified }
+        guard !todo.isEmpty else { return }
+        artifactScanning = true
+        DispatchQueue.global(qos: .utility).async {
+            for p in todo {
+                let n = autoreleasepool { Artifacts.find(in: p.file).count }
+                DispatchQueue.main.async {
+                    self.artifactChecked[p.file.path] = p.modified
+                    let new = n > 0 ? n : nil
+                    if self.artifactCounts[p.file.path] != new { self.artifactCounts[p.file.path] = new }
+                }
+            }
+            DispatchQueue.main.async {
+                self.artifactScanning = false
+                self.scanArtifacts()  // 찾는 동안 목록이 바뀌었으면 이어서
             }
         }
     }
@@ -1219,8 +1249,8 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
         if let tab = tabs.first(where: { $0.id == tabId }) {
             // 다른 프로필만 보고 있으면 그 세션의 프로필로 바꿔야 사이드바에 보인다
             if let f = profileFilter, f != tab.profileId { profileFilter = tab.profileId }
-            // 알림(입력 필요·완료)은 터미널을 봐야 하니 Git 탭을 보고 있었어도 터미널로 돌린다
-            tab.showGit = false
+            // 알림(입력 필요·완료)은 터미널을 봐야 하니 대화·Git 탭을 보고 있었어도 터미널로 돌린다
+            tab.pane = .terminal
             selectedId = tab.id
             let t = tab.terminal
             DispatchQueue.main.async { t.window?.makeFirstResponder(t) }
