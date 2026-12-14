@@ -59,6 +59,7 @@
   - 최근 세션은 최근 7일, 전체 세션은 이 Mac 의 모든 기록을 폴더 트리로 묶어 보여 준다(경로순·최근순). 앱이나 다른 터미널에서 열려 있는 세션은 뺀다. 두 줄은 늘 보이고, 처음 기록을 읽는 동안은 개수 자리에 스피너가 돈다
   - 대화 내용은 Claude Code 터미널처럼 요청·답변·도구 사용과 결과(수정 diff, 명령 출력 앞부분)를 보여 주고, 답변의 Markdown(표·목록·코드·링크)을 해석한다. 생각·하위 에이전트 대화는 빼고, 대화를 압축한 지점의 요약은 접어 둔다. 기록은 처음부터 끝까지 모두 보여 준다
   - 그 세션이 올린 아티팩트(claude.ai 링크)를 기록 전체에서 찾아 페이지 제목으로 보여 주고, 아래 막대의 "아티팩트 N" 메뉴와 대화 속 도구 줄에서 바로 열 수 있다. 목록에서는 아티팩트가 있는 세션에 문서 아이콘이 붙는다 (목록이 뜬 뒤 뒤에서 찾아 채운다)
+- **원격 접속 (실험실)**: 폰·태블릿이나 다른 컴퓨터의 브라우저에서 앱의 세션을 보고 조작한다. 기본은 꺼져 있다 ([사용 방법](#원격-접속-실험실))
 
 ## 둘러보기
 
@@ -116,6 +117,53 @@
 <p align="center">
   <img src="docs/images/settings.png" width="460" alt="설정 창의 프로필 목록: 프로필별 설정 폴더와 로그인 상태">
 </p>
+
+### 원격 접속 (실험실)
+
+밖에서 폰·태블릿이나 다른 컴퓨터의 브라우저로 앱의 세션을 이어서 쓴다. 세션 목록과 상태, 터미널·대화·Git 탭, 최근·전체 세션까지 앱과 비슷한 모양으로 보여 주고, 지난 세션도 이어서 열 수 있다. 실험실 기능이라 바뀌거나 없어질 수 있다.
+
+<p align="center">
+  <img src="docs/images/remote-tablet.png" width="640" alt="태블릿 브라우저에서 연 Claude Hub: 왼쪽에 프로필별 세션 목록, 오른쪽에 터미널과 입력 칸">
+  <img src="docs/images/remote-phone.png" width="222" alt="폰 브라우저에서 연 세션의 대화 탭">
+</p>
+
+> [!WARNING]
+> 등록한 기기는 이 Mac 에서 무슨 명령이든 실행할 수 있다. 내 기기만 등록하고, 쓰지 않는 기기는 목록에서 지운다.
+
+**켜기**
+
+1. 설정(⌘,) → 실험실에서 **원격 접속**을 켜고 "설정…" 을 누른다 (그 뒤로는 툴바 버튼으로도 연다)
+2. **원격 접속 켜기**를 켜고, 접속하는 방법 하나를 골라 연다
+3. **등록하기**를 누른다. 폰·태블릿은 QR 을 찍고, 다른 컴퓨터는 접속 주소를 열어 8자리 코드를 입력한다
+4. 기기와 Mac 에 같은 숫자가 보이면 Mac 에서 **허용**을 누른다
+
+<p align="center">
+  <img src="docs/images/remote-window.png" width="460" alt="원격 접속 창: 접속 방법 탭과 접속 주소, 기기 등록, 등록한 기기 목록">
+</p>
+
+**접속하는 방법** (한 번에 하나만 쓴다. 터널은 앱이 실행하고, 끄거나 앱을 종료하면 같이 닫는다)
+
+| 방법 | 열리는 범위 | 필요한 것 |
+| --- | --- | --- |
+| Tailscale Serve (추천) | 내 Tailscale 네트워크 안 | Mac 과 접속할 기기에 [Tailscale](https://tailscale.com/download), MagicDNS |
+| Tailscale Funnel | 인터넷 | Mac 에 Tailscale, 네트워크 관리자의 Funnel 허용 |
+| Cloudflare 도메인 | 인터넷 | Mac 에 [cloudflared](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/), Cloudflare 에 등록한 도메인 |
+| Cloudflare 임시 | 인터넷 | Mac 에 cloudflared. 켤 때마다 주소가 바뀌어 기기를 다시 등록해야 한다 |
+
+인터넷에 열리는 방법은 주소를 아는 누구나 등록 화면까지 올 수 있다. Cloudflare 도메인을 쓰면 [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/policies/access/) 로 내 계정만 허용해 두는 것을 강력히 추천한다.
+
+**보호 방식**
+
+- 서버는 이 Mac 안(`127.0.0.1`)에서만 받고, 밖에서는 위에서 연 터널로만 들어온다
+- 등록 코드는 한 번만 쓸 수 있고 5분 뒤 만료된다. 8자리 코드는 다섯 번 틀리면 막힌다. 코드가 맞아도 Mac 에서 허용해야 등록된다
+- 기기 열쇠는 Mac 에 해시로만 저장하고, 등록한 주소에서만 쓸 수 있다. 30일 동안 접속하지 않거나 등록한 지 180일이 지나면 다시 등록한다
+- 기기를 목록에서 지우면 접속 중이어도 바로 끊긴다
+
+**쓸 때 알아 둘 점**
+
+- 터미널 크기는 하나라서 웹에서는 글자를 줄여 보여 준다. **여기에 맞추기**를 누르면 그 기기에 맞게 터미널 크기가 바뀌고 Mac 화면도 같이 바뀐다. Mac 에서 입력하면 원래 크기로 돌아온다
+- 실행 중인 세션에 추가 요청을 바로 보내려면 `Ctrl+⏎` 버튼을 쓴다
+- Mac 이 잠자기에 들어가면 접속할 수 없다
 
 ## 설치
 
@@ -190,6 +238,7 @@ xattr -dr com.apple.quarantine "/Applications/Claude Hub.app"
 | --- | --- |
 | `~/Library/Application Support/Claude Hub/workspace.json` | 탭 목록(세션 ID, 작업 폴더, 복원 여부), 최근 폴더 |
 | `~/Library/Application Support/Claude Hub/registry.json` | 훅 이벤트로 쌓는 세션 상태. 닫힌 세션은 30일 뒤 정리 |
+| `~/Library/Application Support/Claude Hub/remote.json` | 원격 접속에 등록한 기기(열쇠는 해시로만)와 접속 방법 |
 | `~/.claude/sessions/<pid>.json` | Claude Code 가 실행 중인 세션마다 남기는 파일 (읽기만 함). 세션 이름·Remote Control 여부 |
 
 ### 세션 상태
@@ -212,7 +261,7 @@ UNIVERSAL=1 VERSION=1.2.3 ./build.sh   # 릴리즈와 같은 유니버설 빌드
 ./Scripts/demo/screenshots.sh   # README 스크린샷 다시 찍기 → docs/images
 ```
 
-README 스크린샷은 시연 인스턴스에서 찍는다. `Scripts/demo/setup.sh` 가 임시 홈에 데모 프로젝트·프로필·세션을 만들고, claude 대신 예시 대화를 그리는 `Scripts/demo/fake-claude.py` 로 앱을 띄운다. 실제 계정·대화·경로는 쓰지 않는다.
+README 스크린샷은 시연 인스턴스에서 찍는다. `Scripts/demo/setup.sh` 가 임시 홈에 데모 프로젝트·프로필·세션을 만들고, claude 대신 예시 대화를 그리는 `Scripts/demo/fake-claude.py` 로 앱을 띄운다. 실제 계정·대화·경로는 쓰지 않는다. 원격 접속 화면은 가짜 tailscale(`Scripts/demo/fake-tailscale.sh`)과 화면 없는 Chrome 으로 찍으므로 Chrome 과 Node 22 이상이 필요하다.
 
 DMG 배경(`Resources/dmg-background.tiff`)은 앱 안 `Contents/Resources` 에 넣어 서명한다. 다시 그리려면:
 
@@ -228,6 +277,7 @@ tiffutil -cathidpicheck /tmp/bg/bg.png /tmp/bg/bg@2x.png -out Resources/dmg-back
 | `CLAUDE_HUB_SETTINGS` | `~/.claude/settings.json` |
 | `CLAUDE_HUB_SESSIONS_DIR` | `~/.claude/sessions` |
 | `CLAUDE_HUB_HOME` | `~/Library/Application Support/Claude Hub` |
+| `CLAUDE_HUB_REMOTE_PORT` | `8799` (원격 접속 서버 포트) |
 
 `.app` 번들이 아닌 곳에서 실행하면(`swift run` 등) 훅을 등록하지 않는다.
 
