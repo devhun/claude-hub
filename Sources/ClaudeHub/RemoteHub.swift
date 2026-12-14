@@ -278,6 +278,8 @@ final class RemoteHub: ObservableObject {
 
     private func handle(_ r: RemoteServer.Request) -> RemoteServer.Outcome {
         guard allowed(host: r.hostName) else { return .respond(.error(403, "허용하지 않는 주소예요")) }
+        // 터널을 거쳐 온 요청이 이 Mac 에서 연 것처럼 꾸미지 못하게 한다 (등록 요청에 '이 Mac' 으로 보인다)
+        guard !r.isLocal || !r.isForwarded else { return .respond(.error(403, "허용하지 않는 주소예요")) }
         // 다른 사이트가 이 주소로 보내는 요청을 막는다
         let sameOrigin = r.headers["origin"].flatMap { URL(string: $0) }.map { o in
             (o.host ?? "") + (o.port.map { ":\($0)" } ?? "") == r.host
@@ -325,10 +327,13 @@ final class RemoteHub: ObservableObject {
         guard let i = devices.firstIndex(where: { $0.tokenHash == h }),
               Date().timeIntervalSince(devices[i].created) < Self.deviceLife,
               Date().timeIntervalSince(devices[i].lastSeen) < Self.idleLife else { return nil }
+        // 브라우저는 쿠키를 등록한 주소에만 보낸다. 다른 주소로 왔으면 새어 나간 쿠키다
+        // (http 인 Tailscale Serve 에서 샌 쿠키를 인터넷에 공개된 주소에서 쓰는 것 등)
+        let here = r.host + base(r)
+        guard devices[i].address == nil || devices[i].address == here else { return nil }
         devices[i].lastSeen = Date()
-        // 쿠키는 등록한 주소에서만 오므로 지금 주소가 곧 등록한 주소다
         if devices[i].address == nil {
-            devices[i].address = r.host + base(r)
+            devices[i].address = here
             devices[i].via = via(r)
         }
         // 개발자 도구의 기기 흉내처럼 잠깐 다르게 적힌 것이 남지 않게 접속할 때마다 맞춘다

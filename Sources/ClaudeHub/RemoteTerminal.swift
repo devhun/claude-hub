@@ -126,7 +126,7 @@ enum RemoteInput {
         guard let s = t.terminalInputStateSnapshot(), s.isAlternateBuffer, n != 0 else { return }
         guard s.mouseMode != .off else { key(n > 0 ? "pageup" : "pagedown", to: t); return }
         let one = "\u{1b}[<\(n > 0 ? 64 : 65);\(max(1, s.dimensions.cols / 2));\(max(1, s.dimensions.rows / 2))M"
-        t.send(txt: String(repeating: one, count: min(abs(n), 20)))
+        t.send(txt: String(repeating: one, count: Int(min(n.magnitude, 20))))
     }
 
     static func key(_ name: String, to t: LocalProcessTerminalView) {

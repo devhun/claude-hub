@@ -3,7 +3,7 @@ import Foundation
 import Network
 
 /// 원격 접속(실험실)용 작은 HTTP·WebSocket 서버.
-/// 127.0.0.1 에서만 받는다. 밖에서 쓰려면 사용자가 Tailscale Serve 나 cloudflared 로 직접 이어야 한다
+/// 127.0.0.1 에서만 받는다. 밖에서는 RemoteTunnel 이 여는 Tailscale·Cloudflare 터널로만 들어온다
 final class RemoteServer {
     struct Request {
         let method: String
@@ -16,6 +16,10 @@ final class RemoteServer {
         /// 포트를 뺀 호스트 이름
         var hostName: String { String(host.split(separator: ":").first ?? "").lowercased() }
         var isLocal: Bool { hostName == "127.0.0.1" || hostName == "localhost" }
+        /// 터널이나 프록시가 넘겨준 요청인지
+        var isForwarded: Bool {
+            ["x-forwarded-for", "x-forwarded-host", "forwarded", "cf-connecting-ip", "cf-ray"].contains { headers[$0] != nil }
+        }
         func cookie(_ name: String) -> String? {
             for part in (headers["cookie"] ?? "").split(separator: ";") {
                 let kv = part.trimmingCharacters(in: .whitespaces).split(separator: "=", maxSplits: 1)
