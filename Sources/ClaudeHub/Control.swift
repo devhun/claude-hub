@@ -74,13 +74,30 @@ enum Control {
             }
             report("resize \(list.count)")
         case "pane":
-            // 세션 화면 탭 바꾸기 (id=탭 id, git=1 이면 Git 탭, pane=terminal|conversation|git, repo=고를 저장소 경로)
+            // 세션 화면 탭 바꾸기 (id=탭 id, git=1 이면 Git 탭, pane=terminal|conversation|git|files, repo=고를 저장소 경로)
             if let t = model.tabs.first(where: { $0.id == info["id"] }) {
                 t.pane = info["pane"].flatMap(SessionTab.Pane.init) ?? (info["git"] == "1" ? .git : .terminal)
                 if let r = info["repo"] { t.gitRepo = r }
                 report("pane \(t.pane.rawValue) repo=\(t.gitRepo ?? "nil")")
             } else {
                 report("pane 탭 없음")
+            }
+        case "file":
+            // 파일 탭에서 폴더를 펼치거나(open=경로) 파일을 고른다(path=경로). 경로는 세션 폴더 기준, source=1 이면 원문
+            if let t = model.tabs.first(where: { $0.id == info["id"] }) {
+                let full = { (p: String) in (t.files.root as NSString).appendingPathComponent(p) }
+                if let d = info["open"] { t.files.toggle(full(d)) }
+                if let p = info["path"] { t.files.select(full(p)) }
+                if let s = info["source"] { t.files.source = s == "1" }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                    let v = CodeViewer.shared
+                    self.report("file \(t.files.selected ?? "nil") rows=\(t.files.rows.count) ready=\(v.ready) lang=\(v.language) error=\(v.error ?? "-")")
+                }
+            }
+        case "js":
+            // 코드 보기 화면에서 자바스크립트를 실행한다 (code=…)
+            CodeViewer.shared.web.evaluateJavaScript(info["code"] ?? "") { r, e in
+                self.report("js \(r.map { "\($0)" } ?? "-") \(e.map { "\(($0 as NSError).userInfo)" } ?? "")")
             }
         case "branch":
             // 상태 막대 브랜치 누르기 (id=탭 id, dir=작업 폴더, 없으면 세션을 연 폴더)

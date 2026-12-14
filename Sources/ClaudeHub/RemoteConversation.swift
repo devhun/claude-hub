@@ -90,6 +90,7 @@ enum RemoteConversation {
             case .markdown(let s): return ["m", blocks(s), s]
             case .table(let head, let rows, let src): return ["t", head.map(runs), rows.map { $0.map(runs) }, src]
             case .quote(let s): return ["q", runs(s)]
+            case .image(let alt, _): return ["p", runs(alt)]
             case .rule: return ["r"]
             }
         }

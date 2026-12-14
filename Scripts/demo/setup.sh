@@ -23,7 +23,71 @@ c() { # c <날짜(일 전)> <메시지> [파일 내용 추가할 파일]
 # shop-web: 브랜치·병합이 있는 저장소
 mkdir -p "$H/projects/shop-web/src/cart" && cd "$H/projects/shop-web"
 git init -qb main
-c 20 "chore: 프로젝트 초기 설정" README.md
+mkdir -p docs src/components public
+cat > README.md <<'M'
+# shop-web
+
+장바구니와 결제를 담당하는 쇼핑몰 웹 프런트엔드.
+
+![장바구니 흐름](docs/cart-flow.svg)
+
+## 시작하기
+
+```bash
+npm install
+npm run dev
+```
+
+## 폴더
+
+| 폴더 | 내용 |
+| --- | --- |
+| `src/cart` | 장바구니 상태와 합계 계산 |
+| `src/components` | 화면 부품 |
+| `docs` | 설계 문서와 그림 |
+
+- 합계는 **항상 items 에서 다시 계산**한다
+- 쿠폰은 한 번에 하나만 적용한다
+M
+cat > docs/cart-flow.svg <<'M'
+<svg xmlns="http://www.w3.org/2000/svg" width="560" height="120" viewBox="0 0 560 120" font-family="Helvetica" font-size="15" text-anchor="middle">
+  <rect width="560" height="120" rx="12" fill="#26262b"/>
+  <g fill="#0a84ff"><rect x="24" y="38" width="130" height="44" rx="8"/><rect x="215" y="38" width="130" height="44" rx="8"/><rect x="406" y="38" width="130" height="44" rx="8" fill="#30a46c"/></g>
+  <g stroke="#9a9aa2" stroke-width="2" fill="none"><path d="M158 60h50m-8-6 8 6-8 6M349 60h50m-8-6 8 6-8 6"/></g>
+  <g fill="#fff"><text x="89" y="65">수량 변경</text><text x="280" y="65">items 갱신</text><text x="471" y="65">합계 표시</text></g>
+</svg>
+M
+cat > src/components/ProductCard.tsx <<'M'
+import { useCart } from '../cart/useCart'
+
+interface Product {
+  id: string
+  name: string
+  price: number
+  soldOut?: boolean
+}
+
+/** 상품 하나. 품절이면 담기 버튼을 막는다 */
+export function ProductCard({ product }: { product: Product }) {
+  const { add, quantity } = useCart(product.id)
+  const label = product.soldOut ? '품절' : quantity > 0 ? `담김 ${quantity}` : '담기'
+
+  return (
+    <article className="product-card">
+      <h3>{product.name}</h3>
+      <p>{formatPrice(product.price)}</p>
+      <button disabled={product.soldOut} onClick={() => add(product)}>
+        {label}
+      </button>
+    </article>
+  )
+}
+
+const formatPrice = (value: number): string =>
+  new Intl.NumberFormat('ko-KR', { style: 'currency', currency: 'KRW' }).format(value)
+M
+printf '{\n  // 경로 별칭\n  "compilerOptions": { "strict": true, "jsx": "react-jsx", "paths": { "@/*": ["./src/*"] } }\n}\n' > tsconfig.json
+c 20 "chore: 프로젝트 초기 설정"
 c 18 "feat: 상품 목록 페이지"
 git checkout -qb feature/cart
 c 16 "feat: 장바구니 담기" src/cart/useCart.ts
@@ -35,7 +99,7 @@ git checkout -qb feature/payment
 c 10 "feat: 결제 수단 선택 화면" src/payment.ts
 c 8 "feat: 카드 결제 연동" src/payment.ts
 git checkout -q main
-c 9 "docs: 개발 환경 안내 추가" README.md
+c 9 "docs: 개발 환경 안내 추가" docs/SETUP.md
 GIT_AUTHOR_DATE="$(( $(date +%s) - 7*86400 )) +0900" GIT_COMMITTER_DATE="$(( $(date +%s) - 7*86400 )) +0900" git merge -q --no-ff feature/payment -m "Merge branch 'feature/payment'"
 c 5 "refactor: 장바구니 상태 관리 정리" src/cart/useCart.ts
 git tag -a v1.2.0 -m "v1.2.0"

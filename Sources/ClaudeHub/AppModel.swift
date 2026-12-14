@@ -33,8 +33,10 @@ final class SessionTab: ObservableObject, Identifiable {
     @Published var startError: String?
     let terminal: LocalProcessTerminalView
     /// 세션 화면에서 보고 있는 탭
-    enum Pane: String { case terminal, conversation, git }
+    enum Pane: String { case terminal, conversation, git, files }
     @Published var pane = Pane.terminal
+    /// 파일 탭의 트리·고른 파일 (탭을 오가도 남는다)
+    @MainActor private(set) lazy var files = FileBrowser(root: cwd)
     /// Git 탭에서 고른 저장소
     @Published var gitRepo: String?
     /// Git 탭 저장소 목록 (탭을 오갈 때 바로 보이도록 남겨 둠)

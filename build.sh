@@ -60,6 +60,8 @@ fi
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 # DMG 창 배경 (DMG 맨 위에 숨김 폴더를 두지 않으려고 앱 안에 넣는다. 다시 그리기: Scripts/dmg-background.swift)
 cp Resources/dmg-background.tiff "$APP/Contents/Resources/dmg-background.tiff"
+# 파일 탭의 코드 보기 (Monaco. 버전 올리기: Scripts/update-monaco.sh)
+cp -R Resources/editor "$APP/Contents/Resources/editor"
 codesign --force --sign - --identifier kr.huns.claudehub "$APP"
 lipo -info "$APP/Contents/MacOS/ClaudeHub"
 echo "빌드 완료: $APP ($(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist"))"

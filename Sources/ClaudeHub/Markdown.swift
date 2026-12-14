@@ -4,10 +4,12 @@ import SwiftUI
 /// 글자 꾸밈(굵게·기울임·`코드`·링크)은 SwiftUI 기본 해석을 쓴다
 struct MarkdownText: View {
     let text: String
+    /// 그림 경로의 기준 폴더. 있으면(파일 보기) 이 Mac 에 있는 그림을 그린다
+    var images: URL?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            ForEach(Array(Markdown.blocks(text).enumerated()), id: \.offset) { _, block in
+            ForEach(Array(Markdown.blocks(text, images: images != nil).enumerated()), id: \.offset) { _, block in
                 view(block)
             }
         }
@@ -70,6 +72,14 @@ struct MarkdownText: View {
                 .foregroundStyle(.secondary)
                 .padding(.leading, 10)
                 .overlay(alignment: .leading) { Rectangle().fill(.tertiary).frame(width: 3) }
+        case .image(let alt, let src):
+            if let base = images, let img = Markdown.localImage(src, base) {
+                Image(nsImage: img).resizable().aspectRatio(contentMode: .fit)
+                    .frame(maxWidth: img.size.width, alignment: .leading)
+                    .accessibilityLabel(alt)
+            } else {
+                Label(alt.isEmpty ? src : alt, systemImage: "photo").font(.caption).foregroundStyle(.secondary).help(src)
+            }
         case .rule:
             Divider()
         }
@@ -204,7 +214,55 @@ enum Markdown {
         /// 머리 칸, 줄, Markdown 원문
         case table([String], [[String]], String)
         case quote(String)
+        /// 설명, 경로 (파일을 볼 때만 나온다)
+        case image(String, String)
         case rule
+    }
+
+    /// 인터넷에 있는 그림은 받지 않는다 (파일을 여는 것만으로 밖에 요청이 나가지 않게)
+    static func localImage(_ src: String, _ base: URL) -> NSImage? {
+        guard !src.contains("://"), !src.hasPrefix("data:") else { return nil }
+        let path = src.prefix { $0 != "?" && $0 != "#" }.removingPercentEncoding ?? src
+        let url = path.hasPrefix("/") ? URL(fileURLWithPath: String(path)) : base.appendingPathComponent(String(path))
+        guard (try? url.resolvingSymlinksInPath().resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true else { return nil }
+        return NSImage(contentsOf: url)
+    }
+
+    /// README 등에 섞인 HTML 을 Markdown 으로 바꾼다 (그림·링크·제목만 살리고 나머지 태그는 뺀다). 코드블록 안은 그대로 둔다
+    static func plain(_ text: String) -> String {
+        func sub(_ s: String, _ pattern: String, _ to: String) -> String {
+            s.replacingOccurrences(of: pattern, with: to, options: [.regularExpression, .caseInsensitive])
+        }
+        func convert(_ part: String) -> String {
+            var s = sub(part, "<!--[\\s\\S]*?-->", "")
+            // 링크로 감싼 그림(배지)은 글자 링크로
+            s = sub(s, #"\[!\[([^\]]*)\]\([^)]*\)\]\(([^)]*)\)"#, "[$1]($2)")
+            s = sub(s, #"<img\b(?=[^>]*\balt="([^"]*)")(?=[^>]*\bsrc="([^"]*)")[^>]*>"#, "\n![$1]($2)\n")
+            s = sub(s, #"<img\b[^>]*\bsrc="([^"]*)"[^>]*>"#, "\n![]($1)\n")
+            s = sub(s, #"<a\b[^>]*\bhref="([^"]*)"[^>]*>\s*!\[([^\]]*)\]\([^)]*\)\s*</a>"#, "[$2]($1) ")
+            s = sub(s, #"<a\b[^>]*\bhref="([^"]*)"[^>]*>([^<\n]*)</a>"#, "[$2]($1)")
+            for n in 1...6 { s = sub(s, "<h\(n)\\b[^>]*>\\s*([^<\\n]*?)\\s*</h\(n)>", "\n" + String(repeating: "#", count: n) + " $1\n") }
+            s = sub(s, #"<br\s*/?>"#, "\n")
+            s = sub(s, #"</?(p|div|span|center|sub|sup|table|thead|tbody|tr|td|th|details|summary|picture|source|b|i|em|strong|kbd|a|ul|ol|li|font)\b[^>]*>"#, "")
+            return s
+        }
+        // ``` 로 시작하는 줄을 경계로 코드블록 안팎을 나눈다
+        var out: [String] = [], part: [String] = [], fence: String?
+        for line in text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n") {
+            let t = line.trimmingCharacters(in: .whitespaces)
+            if let f = fence {
+                out.append(line)
+                if t.hasPrefix(f), t.allSatisfy({ $0 == "`" }) { fence = nil }
+            } else if t.hasPrefix("```") {
+                out.append(convert(part.joined(separator: "\n"))); part = []
+                fence = String(t.prefix { $0 == "`" })
+                out.append(line)
+            } else {
+                part.append(line)
+            }
+        }
+        out.append(convert(part.joined(separator: "\n")))
+        return out.joined(separator: "\n")
     }
 
     static let codeColor = NSColor(srgbRed: 0.69, green: 0.73, blue: 0.98, alpha: 1)
@@ -219,7 +277,7 @@ enum Markdown {
         return a
     }
 
-    static func blocks(_ text: String) -> [Block] {
+    static func blocks(_ text: String, images: Bool = false) -> [Block] {
         let lines = text.components(separatedBy: "\n")
         var out: [Block] = []
         var para: [String] = []
@@ -273,6 +331,13 @@ enum Markdown {
                 continue
             }
             if t.isEmpty { flush(); i += 1; continue }
+            if images, t.hasPrefix("!["), t.hasSuffix(")"), let mid = t.range(of: "]("), !t[mid.upperBound...].dropLast().contains(")") {
+                flush()
+                // 경로 뒤의 "제목" 은 뺀다
+                let src = t[mid.upperBound...].dropLast().split(separator: " ").first.map(String.init) ?? ""
+                out.append(.image(String(t[t.index(t.startIndex, offsetBy: 2)..<mid.lowerBound]), src))
+                i += 1; continue
+            }
             if t == "---" || t == "***" || t == "___" { flush(); out.append(.rule); i += 1; continue }
             if let h = heading(t) { flush(); out.append(.heading(h.0, h.1)); i += 1; continue }
             if t.hasPrefix(">") {

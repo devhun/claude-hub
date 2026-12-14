@@ -726,7 +726,7 @@ private struct SessionDetail: View {
             SessionPaneTabs(tab: tab)
             Divider()
             ZStack {
-                // 대화·Git 탭을 보는 동안에도 터미널은 그대로 살아 있게 가리기만 한다
+                // 다른 탭을 보는 동안에도 터미널은 그대로 살아 있게 가리기만 한다
                 TerminalHost(terminal: tab.terminal)
                     // 글자가 창·사이드바 가장자리에 붙지 않도록 터미널 둘레에 여백을 둔다
                     .padding(.leading, 12)
@@ -749,6 +749,11 @@ private struct SessionDetail: View {
                     SessionGitPane(tab: tab)
                         .background(SwiftUI.Color(nsColor: .windowBackgroundColor))
                 }
+                if tab.pane == .files {
+                    SessionFilePane(files: tab.files)
+                        .id(tab.id)
+                        .background(SwiftUI.Color(nsColor: .windowBackgroundColor))
+                }
             }
             Divider()
             let status = model.sessionStatus[tab.sessionId]
@@ -761,7 +766,7 @@ private struct SessionDetail: View {
     }
 }
 
-/// 세션 화면 위 탭: 터미널 / 대화 / Git (Git 은 세션을 연 폴더 아래의 저장소들)
+/// 세션 화면 위 탭: 터미널 / 대화 / Git / 파일 (Git·파일은 세션을 연 폴더 기준)
 private struct SessionPaneTabs: View {
     @ObservedObject var tab: SessionTab
 
@@ -772,11 +777,15 @@ private struct SessionPaneTabs: View {
                 .hint("이 세션의 대화를 표·링크까지 꾸며서 보여 줘요")
             item("Git", icon: "arrow.triangle.branch", on: tab.pane == .git) { select(.git) }
                 .hint("세션을 연 폴더(\(shortPath(tab.cwd))) 아래의 git 저장소들")
+            item("파일", icon: "folder", on: tab.pane == .files) { select(.files) }
+                .hint("세션을 연 폴더(\(shortPath(tab.cwd)))의 파일을 봐요")
             Spacer()
         }
         .padding(.horizontal, 8).padding(.vertical, 4)
         // ⌘⇧G 로 오가기
         .background(Button("") { select(tab.pane == .git ? .terminal : .git) }.keyboardShortcut("g", modifiers: [.command, .shift]).hidden())
+        // ⌘⇧E 로 파일 탭 (VS Code 의 탐색기와 같은 키)
+        .background(Button("") { select(tab.pane == .files ? .terminal : .files) }.keyboardShortcut("e", modifiers: [.command, .shift]).hidden())
     }
 
     private func item(_ title: String, icon: String, on: Bool, action: @escaping () -> Void) -> some View {
@@ -795,7 +804,7 @@ private struct SessionPaneTabs: View {
         tab.pane = pane
         let t = tab.terminal
         DispatchQueue.main.async {
-            // 터미널로 돌아오면 입력 포커스도 터미널로, 대화·Git 을 보면 터미널이 키 입력을 가져가지 않게
+            // 터미널로 돌아오면 입력 포커스도 터미널로, 다른 탭을 보면 터미널이 키 입력을 가져가지 않게
             if pane != .terminal { if t.window?.firstResponder === t { t.window?.makeFirstResponder(nil) } }
             else { t.window?.makeFirstResponder(t) }
         }
