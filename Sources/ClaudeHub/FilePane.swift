@@ -2,6 +2,7 @@ import SwiftUI
 
 /// 세션 화면의 파일 탭. 왼쪽: 세션을 연 폴더의 파일 트리, 오른쪽: 고른 파일의 내용 (보기 전용)
 struct SessionFilePane: View {
+    @ObservedObject private var editor = CodeViewer.shared
     @ObservedObject var files: FileBrowser
 
     var body: some View {
@@ -105,7 +106,10 @@ struct SessionFilePane: View {
 
     @ViewBuilder private func code(_ path: String, _ text: String) -> some View {
         if CodeViewer.available {
-            CodeView(path: path, text: text, files: files).background(SwiftUI.Color(nsColor: Theme.background))
+            VStack(spacing: 0) {
+                if let s = editor.server { LanguageServerBar(server: s) }
+                CodeView(path: path, text: text, files: files).background(SwiftUI.Color(nsColor: Theme.background))
+            }
         } else {
             ScrollView([.horizontal, .vertical]) {
                 Text(text).font(.system(size: 13, design: .monospaced)).textSelection(.enabled).padding(12)
@@ -123,6 +127,7 @@ struct SessionFilePane: View {
 private struct FileHeader: View {
     @ObservedObject var files: FileBrowser
     @ObservedObject private var code = CodeViewer.shared
+    @ObservedObject private var servers = LanguageServers.shared
     let title: String
     let content: FileContent
     let size: Int
@@ -138,6 +143,14 @@ private struct FileHeader: View {
             .buttonStyle(.borderless)
             Text(title).font(.callout).lineLimit(1).truncationMode(.head).textSelection(.enabled)
             Spacer()
+            if files.mode == .source, let s = code.server, servers.running.contains(s.id) {
+                HStack(spacing: 4) {
+                    Circle().fill(servers.activity[s.id] == nil ? SwiftUI.Color.green : .orange).frame(width: 6, height: 6)
+                    if let a = servers.activity[s.id] { Text(a).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                }
+                .help("\(s.name) 언어 서버: \(s.program)")
+                .accessibilityLabel("\(s.name) 언어 서버 \(servers.activity[s.id] ?? "켜짐")")
+            }
             Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             if content.modes.count > 1 {
                 Picker("보기 방식", selection: $files.mode) {

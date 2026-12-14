@@ -1247,6 +1247,7 @@ struct SettingsView: View {
                     SettingSwitch("로그인 시 실행", isOn: $model.launchAtLogin)
                 }
             }
+            LanguageServerSettings()
             Section("업데이트") {
                 SettingRow(title: "현재 버전 \(updates.currentVersion)") {
                     if let s = updates.status { SettingNote(s) }

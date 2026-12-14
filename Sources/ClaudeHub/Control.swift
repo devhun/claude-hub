@@ -95,6 +95,13 @@ enum Control {
                     self.report("file \(t.files.selected ?? "nil") rows=\(t.files.rows.count) ready=\(v.ready) lang=\(v.language) error=\(v.error ?? "-")")
                 }
             }
+        case "server":
+            // 언어 서버 (id=, do=install|remove|recheck). 결과에 상태를 적는다
+            let all = LanguageServers.shared
+            if let s = LanguageServer.all.first(where: { $0.id == info["id"] }) {
+                if info["do"] == "install" { all.install(s) } else if info["do"] == "remove" { all.remove(s) } else if info["do"] == "recheck" { all.recheck(s) }
+                report("server \(s.id) \(all.status[s.id].map { "\($0)" } ?? "-") running=\(all.running.contains(s.id)) activity=\(all.activity[s.id] ?? "-")")
+            }
         case "js":
             // 코드 보기 화면에서 자바스크립트를 실행한다 (code=…)
             CodeViewer.shared.web.evaluateJavaScript(info["code"] ?? "") { r, e in

@@ -83,8 +83,11 @@ final class FileBrowser: ObservableObject {
     func appear() {
         refresh()
         guard watcher == nil else { return }
-        watcher = FolderWatcher(root) { [weak self] in
-            DispatchQueue.main.async { MainActor.assumeIsolated { self?.refresh() } }
+        watcher = FolderWatcher(root) { [weak self] paths in
+            DispatchQueue.main.async { MainActor.assumeIsolated {
+                self?.refresh()
+                if CodeViewer.available { CodeViewer.shared.filesChanged(paths) }
+            } }
         }
     }
 
@@ -257,19 +260,20 @@ final class FileBrowser: ObservableObject {
 /// 폴더 아래에서 파일이 바뀌면 알려 준다 (.git 안의 변화는 무시)
 final class FolderWatcher {
     private var stream: FSEventStreamRef?
-    private final class Box { let call: () -> Void; init(_ c: @escaping () -> Void) { call = c } }
+    private final class Box { let call: ([String]) -> Void; init(_ c: @escaping ([String]) -> Void) { call = c } }
 
-    init(_ path: String, _ onChange: @escaping () -> Void) {
+    init(_ path: String, _ onChange: @escaping ([String]) -> Void) {
         var ctx = FSEventStreamContext()
         ctx.info = Unmanaged.passRetained(Box(onChange)).toOpaque()
         ctx.release = { if let p = $0 { Unmanaged<Box>.fromOpaque(p).release() } }
         let callback: FSEventStreamCallback = { _, info, _, paths, _, _ in
-            guard let info, let list = Unmanaged<CFArray>.fromOpaque(paths).takeUnretainedValue() as? [String],
-                  list.contains(where: { !$0.contains("/.git/") && !$0.hasSuffix("/.git") }) else { return }
-            Unmanaged<Box>.fromOpaque(info).takeUnretainedValue().call()
+            guard let info, let list = Unmanaged<CFArray>.fromOpaque(paths).takeUnretainedValue() as? [String] else { return }
+            let changed = list.filter { !$0.contains("/.git/") && !$0.hasSuffix("/.git") }
+            guard !changed.isEmpty else { return }
+            Unmanaged<Box>.fromOpaque(info).takeUnretainedValue().call(changed)
         }
         guard let s = FSEventStreamCreate(nil, callback, &ctx, [path] as CFArray, FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.5,
-                                          FSEventStreamCreateFlags(kFSEventStreamCreateFlagUseCFTypes)) else { return }
+                                          FSEventStreamCreateFlags(kFSEventStreamCreateFlagUseCFTypes | kFSEventStreamCreateFlagFileEvents)) else { return }
         FSEventStreamSetDispatchQueue(s, DispatchQueue.global(qos: .utility))
         FSEventStreamStart(s)
         stream = s

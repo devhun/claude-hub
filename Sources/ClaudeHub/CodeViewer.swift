@@ -15,6 +15,9 @@ final class CodeViewer: NSObject, ObservableObject {
     private static let scheme = "claudehub-editor"
     let web: WKWebView
     @Published private(set) var language = ""
+    /// 지금 보는 파일의 언어를 맡을 서버 (설치 전이어도 있다)
+    @Published private(set) var server: LanguageServer?
+    private var languageID = ""
     @Published private(set) var error: String?
     private(set) var ready = false
     private var wanted: (path: String, text: String, target: FileTarget?)?
@@ -31,6 +34,7 @@ final class CodeViewer: NSObject, ObservableObject {
         web = WKWebView(frame: .zero, configuration: config)
         super.init()
         config.userContentController.add(self, name: "hub")
+        config.userContentController.add(self, name: "lsp")
         config.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "read")
         web.navigationDelegate = self
         web.setValue(false, forKey: "drawsBackground")
@@ -43,6 +47,8 @@ final class CodeViewer: NSObject, ObservableObject {
     private func load() {
         ready = false
         projectOwner?.forgetProject()
+        // 편집기 화면이 다시 뜨면 서버와의 대화도 처음부터 한다
+        LanguageServers.shared.stopAll()
         projectOwner = nil
         web.load(URLRequest(url: URL(string: Self.scheme + "://app/index.html")!))
     }
@@ -61,12 +67,32 @@ final class CodeViewer: NSObject, ObservableObject {
         if let t = w.target, t.id != revealed { revealed = t.id; at = [t.line, t.column] }
         Task {
             let r = try? await web.callAsyncJavaScript("return show(path, text, at)", arguments: ["path": w.path, "text": w.text, "at": at], contentWorld: .page)
-            if wanted?.path == w.path { language = r as? String ?? "" }
+            guard wanted?.path == w.path, let names = r as? [String], names.count == 2 else { return }
+            languageID = names[0]
+            language = names[1]
+            server = LanguageServer.find(language: names[0])
+            reattach()
         }
     }
 }
 
 extension CodeViewer {
+    /// 보는 파일을 언어 서버에 맡긴다 (서버를 새로 설치했을 때도)
+    func reattach() {
+        guard ready, let w = wanted, let files else { return }
+        let info = server.flatMap { LanguageServers.shared.attach($0, language: languageID, path: w.path, top: files.root) }
+        if server == nil { LanguageServers.shared.detach() }
+        call("attach(info)", ["info": info ?? NSNull()])
+    }
+    func receive(_ key: String, _ json: String) { call("lspReceive(key, json)", ["key": key, "json": json]) }
+    func serverClosed(_ key: String) { call("lspClosed(key)", ["key": key]) }
+    /// 디스크에서 바뀐 파일을 언어 서버에 알린다
+    func filesChanged(_ paths: [String]) {
+        guard ready, !LanguageServers.shared.running.isEmpty else { return }
+        call("filesChanged(list)", ["list": paths.prefix(200).map { ["path": $0, "type": FileManager.default.fileExists(atPath: $0) ? 2 : 3] as [String: Any] }])
+    }
+    private func call(_ js: String, _ args: [String: Any]) { web.callAsyncJavaScript(js, arguments: args, in: nil, in: .page) }
+
     /// TypeScript 분석기에 프로젝트 파일을 넣는다. 다른 세션의 프로젝트가 들어 있었으면 비우고 새로 넣는다
     func setProject(_ p: ScriptProject, owner: FileBrowser, changed: [String: String], removed: [String], fresh: Bool) {
         // 아직 편집기가 뜨는 중이면 다 뜬 뒤에 넣는다
@@ -95,6 +121,12 @@ extension CodeViewer: WKScriptMessageHandlerWithReply {
 extension CodeViewer: WKScriptMessageHandler, WKNavigationDelegate {
     func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
         guard let o = m.body as? [String: Any] else { return }
+        if m.name == "lsp" {
+            guard let key = o["key"] as? String else { return }
+            if let json = o["json"] as? String { LanguageServers.shared.send(key, json) }
+            else if let a = o["activity"] as? String { LanguageServers.shared.setActivity(key, a.isEmpty ? nil : a) }
+            return
+        }
         if o["ready"] != nil { 
             ready = true; error = nil; push()
             // 웹 화면이 다시 뜬 것이면 프로젝트도 다시 넣는다

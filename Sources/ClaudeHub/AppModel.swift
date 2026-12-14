@@ -975,11 +975,15 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
     // MARK: - 종료
 
     /// 열린 탭 목록을 저장한 뒤 세션을 모두 끈다. 다음 실행 때 --resume 으로 다시 연다
+    /// 셸에서 알아낸 PATH 등이 담긴 실행 환경 (언어 서버 설치·실행용)
+    var toolEnvironment: [String: String] { claude.environment }
+
     func prepareQuit(completion: @escaping () -> Void) {
         save()
         quitting = true
         // 원격 접속(터널·접속한 기기)을 먼저 끊고 세션을 끝낸다
         RemoteHub.shared.shutdown()
+        LanguageServers.shared.stopAll()
         let running = tabs.filter { $0.terminal.process.running }
         running.forEach { $0.terminal.terminate() }
         let deadline = Date().addingTimeInterval(3)

@@ -47,7 +47,8 @@ require(['vs/editor/editor.main'], main => {
   });
   // 정의·참조가 다른 자리에 있으면 앱이 파일을 열고 지나온 자리를 기억한다
   monaco.editor.registerEditorOpener({ openCodeEditor(source, uri, at) {
-    if (uri.scheme !== 'file') { source.trigger('hub', 'editor.action.peekDefinition'); return true; }
+    // 내장 타입 선언(/lib.dom.d.ts 등)과 Java 라이브러리는 디스크에 없으니 그 자리에서 펼쳐 보여 준다
+    if (uri.scheme !== 'file' || /^\/lib\.[^/]*\.ts$/.test(uri.path)) { source.trigger('hub', 'editor.action.peekDefinition'); return true; }
     const p = source.getPosition();
     tell({ open: uri.path, at: [at?.startLineNumber ?? at?.lineNumber ?? 1, at?.startColumn ?? at?.column ?? 1], from: p && [p.lineNumber, p.column] });
     return true;
@@ -58,8 +59,9 @@ require(['vs/editor/editor.main'], main => {
 /** 파일을 보여 주고 언어 이름을 돌려준다. 같은 파일이면 보던 자리를 지키고 내용만 바꾼다 */
 function show(path, text, at) {
   if (path === current && model) {
-    if (model.getValue() !== text) { const s = editor.saveViewState(); model.setValue(text); editor.restoreViewState(s); }
+    if (model.getValue() !== text) { const s = editor.saveViewState(); model.setValue(text); editor.restoreViewState(s); active?.doc === model && active.change(); }
   } else {
+    attach(null);
     if (current) states.set(current, editor.saveViewState());
     const old = model;
     const uri = monaco.Uri.file(path);
@@ -77,7 +79,7 @@ function show(path, text, at) {
     editor.setPosition(p); editor.revealPositionInCenterIfOutsideViewport(p); editor.focus();
   }
   const id = model.getLanguageId();
-  return id === 'plaintext' ? '' : monaco.languages.getLanguages().find(l => l.id === id && l.aliases?.length)?.aliases[0] ?? id;
+  return [id, id === 'plaintext' ? '' : monaco.languages.getLanguages().find(l => l.id === id && l.aliases?.length)?.aliases[0] ?? id];
 }
 
 /** 프로젝트 파일: 경로 → 내용 */
