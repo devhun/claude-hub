@@ -52,7 +52,16 @@ final class FileBrowser: ObservableObject {
     /// 다 읽은 파일과 그 내용 (다른 파일을 고른 직후에는 잠깐 앞의 파일이다)
     @Published private(set) var shown: (path: String, content: FileContent, stamp: Stamp)?
     @Published private(set) var error: String?
-    @Published var mode = FileMode.view
+    @Published var mode = FileMode.view { didSet { if let p = shown?.path { modes[p] = mode } } }
+    /// 파일마다 고른 보기 방식 (탭을 오가도 지킨다)
+    private var modes: [String: FileMode] = [:]
+    /// 열린 파일 탭. 고정하지 않은 탭(미리보기)은 하나뿐이고 다음 파일이 그 자리를 쓴다
+    struct OpenFile: Equatable, Identifiable { let path: String; var pinned = false; var id: String { path } }
+    @Published private(set) var tabs: [OpenFile] = []
+    /// 최근에 본 순서 (마지막이 지금 파일). 탭을 닫으면 바로 전에 보던 탭으로 간다
+    private var recent: [String] = []
+    /// 마우스가 올라간 탭 (가운데 버튼으로 닫을 때 쓴다)
+    var hovered: String?
     /// 이동해 온 자리 (없으면 그 파일에서 보던 자리)
     @Published private(set) var target: FileTarget?
     /// 뒤로·앞으로
@@ -138,7 +147,8 @@ final class FileBrowser: ObservableObject {
 
     // MARK: 파일
 
-    func select(_ path: String) {
+    func select(_ path: String, pin: Bool = false) {
+        defer { if pin { self.pin(path) } }
         guard path != selected else { return }
         visit(Place(path: path))
         show(path, nil)
@@ -151,6 +161,40 @@ final class FileBrowser: ObservableObject {
         show(path, FileTarget(path: path, line: line, column: column))
     }
 
+    func pin(_ path: String) {
+        if let i = tabs.firstIndex(where: { $0.path == path }), !tabs[i].pinned { tabs[i].pinned = true }
+    }
+
+    /// 탭들을 닫는다. 보던 탭이 닫히면 남은 탭 가운데 가장 최근에 본 것을 보여 준다
+    func close(_ paths: [String]) {
+        tabs.removeAll { paths.contains($0.path) }
+        recent.removeAll { paths.contains($0) }
+        paths.forEach { modes[$0] = nil }
+        hovered = nil
+        guard let s = selected, paths.contains(s) else { return }
+        if let next = recent.last ?? tabs.last?.path { select(next); return }
+        loading?.cancel()
+        selected = nil; shown = nil; target = nil
+    }
+
+    /// 옆 탭으로 (끝에서는 반대쪽 끝으로)
+    func step(_ n: Int) {
+        guard tabs.count > 1, let i = tabs.firstIndex(where: { $0.path == selected }) else { return }
+        select(tabs[(i + n + tabs.count) % tabs.count].path)
+    }
+
+    private func openTab(_ path: String) {
+        recent.removeAll { $0 == path }
+        recent.append(path)
+        guard !tabs.contains(where: { $0.path == path }) else { return }
+        if let i = tabs.firstIndex(where: { !$0.pinned }) {
+            recent.removeAll { [old = tabs[i].path] in $0 == old }
+            tabs[i] = OpenFile(path: path)
+        } else {
+            tabs.insert(OpenFile(path: path), at: (tabs.firstIndex { $0.path == selected } ?? tabs.count - 1) + 1)
+        }
+    }
+
     private func visit(_ p: Place) {
         places = Array((places.prefix(at + 1) + [p]).suffix(100))
         at = places.count - 1
@@ -159,6 +203,8 @@ final class FileBrowser: ObservableObject {
     var canGoBack: Bool { at > 0 }
     var canGoForward: Bool { at < places.count - 1 }
     func go(_ step: Int) {
+        // 탭을 모두 닫은 뒤의 뒤로는 마지막에 보던 파일을 다시 연다
+        let step = selected == nil && step < 0 ? 0 : step
         guard places.indices.contains(at + step) else { return }
         at += step
         let p = places[at]
@@ -171,6 +217,7 @@ final class FileBrowser: ObservableObject {
             if target != nil, shown?.content.modes.contains(.source) == true { mode = .source }
             return
         }
+        openTab(path)
         selected = path
         reveal(path)
         load(path, again: false)
@@ -217,9 +264,11 @@ final class FileBrowser: ObservableObject {
             let r = await Task.detached(priority: .userInitiated) { Self.read(path, unless: old) }.value
             guard !Task.isCancelled, selected == path, let r else { return }
             let modes = r.content.modes
-            if target?.path == path, modes.contains(.source) { mode = .source }
-            else if shown?.path != path || !modes.contains(mode) { mode = modes.first ?? .view }
+            var next = shown?.path == path ? mode : self.modes[path] ?? .view
+            if target?.path == path, modes.contains(.source) { next = .source }
+            else if !modes.contains(next) { next = modes.first ?? .view }
             shown = (path, r.content, r.stamp)
+            if mode != next { mode = next }
         }
     }
 

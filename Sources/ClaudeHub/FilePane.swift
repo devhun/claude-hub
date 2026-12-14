@@ -66,6 +66,7 @@ struct SessionFilePane: View {
         .background(n.path == files.selected ? SwiftUI.Color.accentColor.opacity(0.25) : .clear, in: RoundedRectangle(cornerRadius: 5))
         .contentShape(Rectangle())
         .onTapGesture { if n.isDirectory { files.toggle(n.path) } else { files.select(n.path) } }
+        .simultaneousGesture(TapGesture(count: 2).onEnded { if !n.isDirectory { files.select(n.path, pin: true) } })
         .contextMenu {
             Button("경로 복사") { copy(n.path) }
             Button("상대 경로 복사") { copy(relative(n.path)) }
@@ -81,7 +82,14 @@ struct SessionFilePane: View {
 
     // MARK: 내용
 
-    @ViewBuilder private var viewer: some View {
+    private var viewer: some View {
+        VStack(spacing: 0) {
+            if !files.tabs.isEmpty { FileTabBar(files: files, relative: relative); Divider() }
+            current
+        }
+    }
+
+    @ViewBuilder private var current: some View {
         if let (path, content, stamp) = files.shown {
             VStack(spacing: 0) {
                 FileHeader(files: files, title: relative(path), content: content, size: stamp.size)
@@ -121,6 +129,69 @@ struct SessionFilePane: View {
     private func center(_ s: String) -> some View {
         Text(s).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
             .padding().frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// 열린 파일 탭. 한 번 누른 파일은 기울임꼴(미리보기), 두 번 누르면 고정된다
+private struct FileTabBar: View {
+    @ObservedObject var files: FileBrowser
+    let relative: (String) -> String
+    @State private var hover: String?
+
+    var body: some View {
+        ScrollViewReader { scroll in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 0) { ForEach(files.tabs) { tab($0) } }
+            }
+            .onChange(of: files.selected) { s in if let s { scroll.scrollTo(s) } }
+            .onAppear { if let s = files.selected { scroll.scrollTo(s) } }
+        }
+        .frame(height: 34)
+    }
+
+    private func tab(_ t: FileBrowser.OpenFile) -> some View {
+        let name = (t.path as NSString).lastPathComponent, active = t.path == files.selected
+        // 이름이 같은 파일이 열려 있으면 폴더 이름을 붙인다
+        let same = files.tabs.contains { $0.path != t.path && ($0.path as NSString).lastPathComponent == name }
+        return HStack(spacing: 6) {
+            Image(systemName: FileIcon.symbol(name).0).font(.system(size: 11)).foregroundStyle(FileIcon.symbol(name).1)
+            (t.pinned ? Text(name) : Text(name).italic()).font(.callout).foregroundStyle(active ? .primary : .secondary)
+            if same { Text(((t.path as NSString).deletingLastPathComponent as NSString).lastPathComponent).font(.caption).foregroundStyle(.secondary) }
+            Button { files.close([t.path]) } label: {
+                Image(systemName: "xmark").font(.system(size: 9, weight: .semibold)).frame(width: 18, height: 18).contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless).opacity(active || hover == t.path ? 1 : 0)
+            .help(active ? "닫기 (⌘W)" : "닫기").accessibilityLabel("\(name) 닫기")
+        }
+        .lineLimit(1).fixedSize()
+        .padding(.leading, 12).padding(.trailing, 6).frame(maxHeight: .infinity)
+        .background(active ? SwiftUI.Color(nsColor: Theme.background) : hover == t.path ? SwiftUI.Color.primary.opacity(0.05) : .clear)
+        .overlay(alignment: .top) { if active { SwiftUI.Color.accentColor.frame(height: 2) } }
+        .overlay(alignment: .trailing) { Divider() }
+        .contentShape(Rectangle())
+        .onTapGesture { files.select(t.path) }
+        .simultaneousGesture(TapGesture(count: 2).onEnded { files.pin(t.path) })
+        .onHover { inside in
+            if inside { hover = t.path; files.hovered = t.path } else if hover == t.path { hover = nil; files.hovered = nil }
+        }
+        .contextMenu {
+            Button("닫기") { files.close([t.path]) }
+            Button("다른 탭 닫기") { files.close(files.tabs.map(\.path).filter { $0 != t.path }) }.disabled(files.tabs.count < 2)
+            Button("오른쪽 탭 닫기") { files.close(after(t.path)) }.disabled(after(t.path).isEmpty)
+            Button("모두 닫기") { files.close(files.tabs.map(\.path)) }
+            Divider()
+            if !t.pinned { Button("탭 고정") { files.pin(t.path) } }
+            Button("경로 복사") { copy(t.path) }
+            Button("상대 경로 복사") { copy(relative(t.path)) }
+        }
+        .help(relative(t.path))
+        .id(t.path)
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(active ? [.isButton, .isSelected] : .isButton)
+    }
+
+    private func after(_ path: String) -> [String] {
+        files.tabs.map(\.path).drop { $0 != path }.dropFirst().map { $0 }
     }
 }
 
@@ -255,7 +326,7 @@ enum FileIcon {
     }
 }
 
-/// 파일 탭이 보이는 동안의 마우스 버튼과 단축키: 뒤로·앞으로(엄지 버튼, ⌘[ · ⌘]).
+/// 파일 탭이 보이는 동안의 마우스 버튼과 단축키: 뒤로·앞으로(엄지 버튼, ⌘[ · ⌘]), 탭 닫기(가운데 버튼, ⌘W), 탭 이동(⌃Tab).
 /// 마우스 드라이버(Logi Options+ 등)는 설정에 따라 엄지 버튼을 신호 그대로, 스와이프, ⌘[ 중 하나로 보내므로 셋 다 받는다
 private struct FilePaneInput: NSViewRepresentable {
     let files: FileBrowser
@@ -287,6 +358,7 @@ private struct FilePaneInput: NSViewRepresentable {
         private func handle(_ e: NSEvent, _ files: FileBrowser) -> Bool {
             switch e.type {
             case .otherMouseDown:
+                if e.buttonNumber == 2, let p = files.hovered { files.close([p]); return true }
                 guard e.buttonNumber == 3 || e.buttonNumber == 4 else { return false }
                 files.go(e.buttonNumber == 3 ? -1 : 1)
             case .otherMouseUp:
@@ -299,6 +371,13 @@ private struct FilePaneInput: NSViewRepresentable {
                 switch (e.modifierFlags.intersection([.command, .shift, .option, .control]), e.keyCode) {
                 case (.command, 33): files.go(-1)                        // ⌘[
                 case (.command, 30): files.go(1)                         // ⌘]
+                case (.control, 48): files.step(1)                       // ⌃Tab
+                case ([.control, .shift], 48): files.step(-1)            // ⌃⇧Tab
+                case (.command, 13):                                     // ⌘W. 열린 탭이 없으면 원래대로 창을 닫는다
+                    // 누르고 있다가 창까지 닫히지 않게 반복 입력은 버린다
+                    if e.isARepeat { return true }
+                    guard let s = files.selected else { return false }
+                    files.close([s])
                 default: return false
                 }
             default: return false

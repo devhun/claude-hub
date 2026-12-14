@@ -83,16 +83,19 @@ enum Control {
                 report("pane 탭 없음")
             }
         case "file":
-            // 파일 탭에서 폴더를 펼치거나(open=경로) 파일을 고른다(path=경로). 경로는 세션 폴더 기준, mode=view|source|hex, go=-1|1 은 뒤로·앞으로
+            // 파일 탭에서 폴더를 펼치거나(open=경로) 파일을 고른다(path=경로). 경로는 세션 폴더 기준, mode=view|source|hex, go=-1|1 은 뒤로·앞으로, pin=경로 는 고정해서 열기, close=경로|all 은 탭 닫기
             if let t = model.tabs.first(where: { $0.id == info["id"] }) {
                 let full = { (p: String) in (t.files.root as NSString).appendingPathComponent(p) }
                 if let d = info["open"] { t.files.toggle(full(d)) }
                 if let p = info["path"] { t.files.select(full(p)) }
                 if let m = info["mode"].flatMap(FileMode.init) { t.files.mode = m }
+                if let p = info["pin"] { t.files.select(full(p), pin: true) }
+                if let p = info["close"] { t.files.close(p == "all" ? t.files.tabs.map(\.path) : [full(p)]) }
+                if let p = info["hover"] { t.files.hovered = full(p) }
                 if let g = info["go"].flatMap(Int.init) { t.files.go(g) }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
                     let v = CodeViewer.shared
-                    self.report("file \(t.files.selected ?? "nil") mode=\(t.files.mode.rawValue) rows=\(t.files.rows.count) ready=\(v.ready) lang=\(v.language) error=\(v.error ?? "-")")
+                    self.report("file \(t.files.selected ?? "nil") tabs=\(t.files.tabs.map { ($0.path == t.files.selected ? "*" : "") + ($0.path as NSString).lastPathComponent + ($0.pinned ? "" : "~") }.joined(separator: ",")) mode=\(t.files.mode.rawValue) rows=\(t.files.rows.count) ready=\(v.ready) lang=\(v.language) error=\(v.error ?? "-")")
                 }
             }
         case "input":
