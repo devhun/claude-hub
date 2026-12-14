@@ -554,6 +554,12 @@ private struct SessionRow: View {
                             .font(.caption2).foregroundStyle(.blue)
                             .help("Remote Control 연결됨")
                     }
+                    // 아티팩트를 올린 세션 (최근·전체 세션 목록과 같은 아이콘)
+                    if tab.artifactCount > 0 {
+                        Image(systemName: "doc.richtext")
+                            .font(.caption2).foregroundStyle(.secondary)
+                            .hint("아티팩트 \(tab.artifactCount)개를 올린 세션")
+                    }
                 }
                 Text(shortPath(tab.cwd)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 if tab.running, tab.activity == .waiting {

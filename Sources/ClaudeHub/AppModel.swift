@@ -21,6 +21,8 @@ final class SessionTab: ObservableObject, Identifiable {
     /// 종료된 경우 사유
     @Published var ended: SessionState?
     @Published var remote = false
+    /// 이 세션이 올린 아티팩트 수 (사이드바 아이콘)
+    @Published var artifactCount = 0
     /// 마지막으로 실행 중일 때 Remote Control 이 켜져 있었는지 (종료 후에도 유지)
     var wantRemote = false
     var launchedAt = Date()
@@ -114,6 +116,9 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
     /// 아티팩트를 찾아 본 기록 (기록 파일 경로 → 그때의 수정 시각)
     private var artifactChecked: [String: Date] = [:]
     private var artifactScanning = false
+    /// 열린 세션의 아티팩트 찾기: 탭 ID → (세션 ID, 기록 파일, 읽은 크기, 이어 읽는 Scanner)
+    private var tabArtifacts: [String: (sessionId: String, file: URL, size: Int, scanner: Artifacts.Scanner)] = [:]
+    private var tabArtifactsBusy = false
     /// 최근 세션: 지난 기록 중 최근 7일 이내
     static let recentDays: Double = 7
     var recent: [PastSession] {
@@ -337,6 +342,7 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
             MainActor.assumeIsolated {
                 self?.refreshLive()
                 self?.refreshSelectedGit()
+                self?.scanTabArtifacts()
             }
         }
         resolveClaude(askToInstall: true)
@@ -1211,6 +1217,37 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
                     self.pastScanAgain = false
                     self.refreshRecent()
                 }
+            }
+        }
+    }
+
+    /// 열린 세션마다 아티팩트 수를 센다. 기록 파일이 커졌을 때만 늘어난 부분을 이어 읽는다
+    private func scanTabArtifacts() {
+        guard !tabArtifactsBusy, !tabs.isEmpty else { return }
+        tabArtifactsBusy = true
+        let jobs = tabs.map { ($0.id, $0.sessionId, profile($0.profileId).projectsDir) }
+        let known = tabArtifacts
+        DispatchQueue.global(qos: .utility).async {
+            var found: [String: (sessionId: String, file: URL, size: Int, scanner: Artifacts.Scanner)] = [:]
+            var counts: [String: Int] = [:]
+            for (id, sid, root) in jobs {
+                // 세션 ID 가 바뀌었으면 (예: /clear) 새 기록 파일부터
+                var e = known[id].flatMap { $0.sessionId == sid ? $0 : nil }
+                if e == nil, let f = Transcript.file(sessionId: sid, in: root) { e = (sid, f, -1, Artifacts.Scanner(f)) }
+                guard var entry = e else { continue }
+                let size = (try? FileManager.default.attributesOfItem(atPath: entry.file.path))?[.size] as? Int ?? -1
+                if size != entry.size {
+                    counts[id] = autoreleasepool { entry.scanner.read().count }
+                    entry.size = size
+                }
+                found[id] = entry
+            }
+            DispatchQueue.main.async {
+                self.tabArtifacts = found
+                for (id, n) in counts {
+                    if let t = self.tabs.first(where: { $0.id == id }), t.artifactCount != n { t.artifactCount = n }
+                }
+                self.tabArtifactsBusy = false
             }
         }
     }
