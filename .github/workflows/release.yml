@@ -12,6 +12,8 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # 릴리즈 노트에 이전 태그부터의 커밋이 필요하다
 
       - name: Build Universal app
         run: |
@@ -29,10 +31,15 @@ jobs:
           shasum -a 256 ClaudeHub-*.zip ClaudeHub-*.dmg > checksums.txt
           cat checksums.txt
 
+      - name: Release notes
+        run: |
+          Scripts/release-notes.sh "$GITHUB_REF_NAME" > dist/notes.md
+          cat dist/notes.md
+
       - name: Create Release
         uses: softprops/action-gh-release@v3
         with:
-          generate_release_notes: true
+          body_path: dist/notes.md
           files: |
             dist/ClaudeHub-*.zip
             dist/ClaudeHub-*.dmg
