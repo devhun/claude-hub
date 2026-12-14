@@ -19,6 +19,8 @@ trap 'c cmd=quit || true' EXIT
 sleep 2
 c cmd=resize w=1440 h=880; sleep 4
 c cmd=select id=T1; sleep 1.5; shot main 0 main.png
+c cmd=pane id=T1 pane=conversation; sleep 3; shot conv 0 conversation.png
+c cmd=pane id=T1 pane=terminal; sleep 0.5
 c cmd=select id=T3; sleep 1.5; shot perm 0 permission.png
 c cmd=select id=T5; c cmd=branch id=T5 dir="$P/shop-web"; sleep 3; shot gittab 0 git-tab.png
 c cmd=pane id=T5 git=0; c cmd=select id=T1; sleep 1

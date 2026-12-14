@@ -10,7 +10,7 @@ NOW = time.time()
 DAY = 86400
 
 # (설정 폴더, 프로젝트, 며칠 전, 제목, 대화)
-# 대화: ("u", 요청) / ("a", 답변) / ("t", 도구, 입력[, 결과]) / ("s", 압축 요약)
+# 대화: ("u", 요청) / ("a", 답변) / ("t", 도구, 입력[, toolUseResult[, 결과 글]]) / ("s", 압축 요약)
 SESSIONS = [
     (".claude", "shop-web", 2, "장바구니 쿠폰 중복 적용 수정", [
         ("u", "쿠폰을 두 번 누르면 할인이 두 번 들어가. 고쳐 줘"),
@@ -47,6 +47,9 @@ SESSIONS = [
             " \tr.Post(\"/orders\", h.Create)",
             " }"]}]}),
         ("t", "Bash", {"command": "go test ./internal/order/..."}, {"stdout": "ok  \tshop/api/internal/order\t0.412s\nok  \tshop/api/internal/order/store\t0.208s", "stderr": "", "interrupted": False}),
+        ("t", "mcp__claude-artifacts__publish_version", {"title": "주문 API 엔드포인트 정리", "content": "<!DOCTYPE html>..."}, None,
+         json.dumps({"slug": "8f1c2d3e-0000-4000-8000-000000000001", "title": "주문 API 엔드포인트 정리",
+                     "url": "https://claude.ai/artifact/DemoOrderApiSummary", "version": "1-demo"}, ensure_ascii=False)),
         ("a", "## 주문 API\n\n지금 서버에 있는 주문 엔드포인트는 **4개**예요.\n\n| 메서드 | 경로 | 용도 |\n| --- | --- | --- |\n| GET | `/orders` | 주문 목록 (커서 페이지네이션) |\n| GET | `/orders/{id}` | 주문 상세 |\n| POST | `/orders` | 주문 생성 |\n| DELETE | `/orders/{id}` | 주문 취소 |\n\n확인할 점:\n\n- 취소는 결제 전 주문만 돼요\n- 목록은 최대 100개씩\n  - 기본값은 20개\n\n```go\nr.Get(\"/orders\", h.List)\nr.Post(\"/orders\", h.Create)\n```\n\n> 결제 연동은 `payment` 패키지에 따로 있어요.\n\n자세한 요청·응답 형식은 [주문 API 문서](https://example.com/docs/orders) 에 **정리해 뒀어요**."),
     ]),
     (".claude", "api-server", 1, "주문 목록 API 페이지네이션", [
@@ -87,12 +90,32 @@ SESSIONS = [
     ]),
 ]
 
+# 열려 있는 세션(setup.sh 의 shop-web 탭)의 대화. 대화 탭 화면용이며 fake-claude.py 의 터미널 화면과 같은 내용이다
+OPEN = ("aaaaaaa1-0000-4000-8000-000000000001", ".claude", "shop-web", 0.01, "장바구니 합계 즉시 갱신", [
+    ("u", "장바구니에서 수량을 바꾸면 합계가 바로 갱신되게 해줘"),
+    ("a", "장바구니 합계를 계산하는 곳부터 확인할게요."),
+    ("t", "Read", {"file_path": "src/cart/CartSummary.tsx"}, {"type": "text", "file": {"numLines": 84}}),
+    ("t", "Grep", {"pattern": "useCartTotal"}, {"mode": "files_with_matches", "numFiles": 3}),
+    ("t", "Edit", {"file_path": "src/cart/useCart.ts"}, {"structuredPatch": [{"oldStart": 41, "oldLines": 3, "newStart": 41, "newLines": 5, "lines": [
+        " const setQuantity = (id: string, qty: number) => {",
+        "-  items[id].qty = qty",
+        "+  setItems(prev => ({ ...prev, [id]: { ...prev[id], qty } }))",
+        "+  // 합계는 items 에서 매번 다시 계산",
+        "+  track('cart_quantity_changed', { id, qty })",
+        " }"]}]}),
+    ("t", "Bash", {"command": "npm test -- cart"}, {"stdout": "Tests: 18 passed, 18 total", "stderr": "", "interrupted": False}),
+    ("t", "mcp__claude-artifacts__publish_version", {"title": "장바구니 합계 흐름", "content": "<!DOCTYPE html>..."}, None,
+     json.dumps({"slug": "8f1c2d3e-0000-4000-8000-000000000002", "title": "장바구니 합계 흐름",
+                 "url": "https://claude.ai/artifact/DemoCartTotalFlow", "version": "1-demo"}, ensure_ascii=False)),
+    ("a", "수량을 바꾸면 합계가 **바로 갱신**돼요. 바뀐 동작은 이래요.\n\n| 동작 | 전 | 후 |\n| --- | --- | --- |\n| 수량 변경 | 새로 고침해야 반영 | 바로 반영 |\n| 상품 삭제 | 바로 반영 | 바로 반영 |\n| 쿠폰 적용 | 합계가 늦게 바뀜 | 바로 반영 |\n\n- 합계는 `items` 에서 매번 다시 계산해요\n- 장바구니 테스트 18개가 모두 통과했어요"),
+])
 
-def write(config, project, days, title, talk):
+
+def write(config, project, days, title, talk, sid=None):
     cwd = f"{H}/projects/{project}"
     folder = f"{H}/{config}/projects/" + re.sub(r"[^A-Za-z0-9]", "-", cwd)
     os.makedirs(folder, exist_ok=True)
-    sid = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{config}/{project}/{title}"))
+    sid = sid or str(uuid.uuid5(uuid.NAMESPACE_URL, f"{config}/{project}/{title}"))
     t0 = NOW - days * DAY
     lines = []
     def absolute(inp):
@@ -116,8 +139,8 @@ def write(config, project, days, title, talk):
             lines.append({**base, "type": "assistant", "message": {"role": "assistant", "content": [
                 {"type": "tool_use", "id": tid, "name": m[1], "input": absolute(m[2])}]}})
             result = {**base, "type": "user", "message": {"role": "user", "content": [
-                {"type": "tool_result", "tool_use_id": tid, "content": "ok"}]}}
-            if len(m) > 3:
+                {"type": "tool_result", "tool_use_id": tid, "content": m[4] if len(m) > 4 else "ok"}]}}
+            if len(m) > 3 and m[3] is not None:
                 result["toolUseResult"] = m[3]
             lines.append(result)
     lines.append({"type": "ai-title", "sessionId": sid, "aiTitle": title})
@@ -131,4 +154,5 @@ def write(config, project, days, title, talk):
 
 for s in SESSIONS:
     write(*s)
+write(*OPEN[1:], sid=OPEN[0])
 print(f"지난 대화 {len(SESSIONS)}개")
