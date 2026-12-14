@@ -264,11 +264,15 @@ struct ProfileSettingsSection: View {
     @State private var adding = false
 
     var body: some View {
-        Section("프로필") {
+        Section {
             ProfileReorderRows { p in ProfileRow(profile: p) }
-            Button("프로필 추가…") { adding = true }
-            Text("프로필마다 설정 폴더(CLAUDE_CONFIG_DIR)와 로그인이 따로예요. 맨 위 기본 프로필은 항상 ~/.claude 를 쓰고 맨 앞에 고정돼요.\n왼쪽 손잡이(≡)를 끌어 순서를, 연필 버튼으로 이름을 바꿀 수 있어요 (폴더는 그대로).")
-                .font(.caption).foregroundStyle(.secondary)
+            SettingRow("프로필 추가", "프로필마다 설정 폴더(CLAUDE_CONFIG_DIR)와 로그인이 따로예요.") {
+                Button("추가…") { adding = true }.accessibilityLabel("프로필 추가")
+            }
+        } header: {
+            Text("프로필")
+        } footer: {
+            SettingFooter("맨 위 기본 프로필은 항상 ~/.claude 를 쓰고 맨 앞에 고정돼요.\n왼쪽 손잡이(≡)를 끌어 순서를, 연필 버튼으로 이름을 바꿀 수 있어요 (폴더는 그대로).")
         }
         .sheet(isPresented: $adding) { AddProfileSheet().environmentObject(model) }
         // 설정을 열 때마다 다시 확인 (터미널에서 직접 로그인·로그아웃했을 수 있음)
