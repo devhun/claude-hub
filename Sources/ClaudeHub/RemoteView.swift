@@ -266,8 +266,7 @@ struct RemoteWindow: View {
         } header: {
             Text("등록한 기기")
         } footer: {
-            SettingNote("30일 동안 접속하지 않거나 등록한 지 180일이 지나면 다시 등록해야 해요.")
-                .frame(maxWidth: .infinity, alignment: .leading)
+            SettingFooter("30일 동안 접속하지 않거나 등록한 지 180일이 지나면 다시 등록해야 해요.")
         }
     }
 

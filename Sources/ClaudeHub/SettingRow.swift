@@ -25,7 +25,7 @@ extension SettingRow where Detail == SettingNote {
     }
 }
 
-/// 설정 설명 글 (섹션 아래 안내에도 쓴다)
+/// 설정 설명 글
 struct SettingNote: View {
     let text: String
     let color: Color
@@ -36,6 +36,14 @@ struct SettingNote: View {
             .multilineTextAlignment(.leading)
             .fixedSize(horizontal: false, vertical: true)
     }
+}
+
+/// 섹션 상자 아래에 두는 안내 (항목 하나가 아니라 섹션 전체에 대한 설명)
+struct SettingFooter: View {
+    let text: String
+    init(_ text: String) { self.text = text }
+
+    var body: some View { SettingNote(text).frame(maxWidth: .infinity, alignment: .leading) }
 }
 
 /// 제목을 SettingRow 가 보여 줄 때 쓰는 스위치 (이름은 손쉬운 사용에서 읽는다)

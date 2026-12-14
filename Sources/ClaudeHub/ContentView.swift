@@ -1179,16 +1179,14 @@ private struct NotificationStatusRow: View {
     @State private var text = "확인 중…"
 
     var body: some View {
-        HStack {
-            Text("시스템 알림 설정").foregroundStyle(.secondary)
-            Text(text).font(.callout)
-            Spacer()
-            Button("시스템 설정 열기") {
+        SettingRow("시스템 알림 설정", text) {
+            Button("열기") {
                 let id = Bundle.main.bundleIdentifier ?? "kr.huns.claudehub"
                 if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=\(id)") {
                     NSWorkspace.shared.open(url)
                 }
             }
+            .accessibilityLabel("시스템 알림 설정 열기")
         }
         .task { refresh() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in refresh() }
@@ -1205,50 +1203,53 @@ struct SettingsView: View {
     var body: some View {
         Form {
             ProfileSettingsSection()
-            Section("알림") {
+            Section {
                 Toggle("작업 완료 알림", isOn: $model.notifyDone)
                 Toggle("입력 필요 알림", isOn: $model.notifyWaiting)
-                Text("보고 있는 세션의 알림은 띄우지 않아요.").font(.caption).foregroundStyle(.secondary)
                 NotificationStatusRow()
-                HStack {
-                    Button(model.testPending ? "5초 뒤 보냄…" : "알림·배지 테스트") { model.testNotification() }
+                SettingRow("알림·배지 테스트", "누르고 다른 앱으로 넘어가면 5초 뒤 알림과 독 배지가 떠요. 배지는 그 세션을 열면 지워져요.") {
+                    Button(model.testPending ? "5초 뒤 보냄…" : "테스트") { model.testNotification() }
                         .disabled(model.testPending)
-                    Text("누르고 다른 앱으로 넘어가면 5초 뒤 알림과 독 배지가 떠요. 배지는 그 세션을 열면 지워져요.")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .accessibilityLabel("알림·배지 테스트")
                 }
+            } header: {
+                Text("알림")
+            } footer: {
+                SettingFooter("보고 있는 세션의 알림은 띄우지 않아요.")
             }
             Section("새 세션") {
-                Toggle("Remote Control 켜고 시작", isOn: $model.remoteForNew)
-                Text("켜 두면 새 세션을 claude --remote-control 로 시작해 폰·웹에서 바로 이어 쓸 수 있어요. 툴바의 안테나 버튼으로도 바꿀 수 있어요.")
-                    .font(.caption).foregroundStyle(.secondary)
+                SettingRow("Remote Control 켜고 시작", "켜 두면 새 세션을 claude --remote-control 로 시작해 폰·웹에서 바로 이어 쓸 수 있어요. 툴바의 안테나 버튼으로도 바꿀 수 있어요.") {
+                    SettingSwitch("Remote Control 켜고 시작", isOn: $model.remoteForNew)
+                }
             }
             Section("사용량") {
-                Picker("5시간·1주일 표시", selection: $model.usageShowsRemaining) {
-                    Text("사용한 양").tag(false)
-                    Text("남은 양").tag(true)
+                SettingRow("5시간·1주일 표시", "사이드바의 프로필별 사용량 막대를 어느 쪽으로 보여 줄지 정해요.") {
+                    Picker("5시간·1주일 표시", selection: $model.usageShowsRemaining) {
+                        Text("사용한 양").tag(false)
+                        Text("남은 양").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .fixedSize()
                 }
-                .pickerStyle(.segmented)
-                Text("사이드바의 프로필별 사용량 막대를 어느 쪽으로 보여 줄지 정해요.")
-                    .font(.caption).foregroundStyle(.secondary)
             }
             Section("실행") {
-                Toggle("로그인 시 실행", isOn: $model.launchAtLogin)
-                Text("켜 두면 재부팅 후 지난 세션을 자동으로 다시 엽니다.").font(.caption).foregroundStyle(.secondary)
+                SettingRow("로그인 시 실행", "켜 두면 재부팅 후 지난 세션을 자동으로 다시 엽니다.") {
+                    SettingSwitch("로그인 시 실행", isOn: $model.launchAtLogin)
+                }
             }
             Section("업데이트") {
-                LabeledContent("현재 버전", value: updates.currentVersion)
-                Toggle("새 버전 자동 확인", isOn: $updates.autoCheck)
-                Text("새 버전이 있으면 알려만 드려요. 설치는 직접 눌러야 하고, 세션은 다시 시작할 때 이어서 열립니다.")
-                    .font(.caption).foregroundStyle(.secondary)
-                HStack {
-                    Button(updates.busy ? "확인 중…" : "지금 확인") { updates.check(manual: true) }
-                        .disabled(updates.busy)
+                SettingRow(title: "현재 버전 \(updates.currentVersion)") {
+                    if let s = updates.status { SettingNote(s) }
+                } control: {
                     if updates.available != nil {
                         Button("설치…") { updates.promptInstall() }.disabled(updates.busy)
                     }
-                    if let s = updates.status {
-                        Text(s).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    }
+                    Button(updates.busy ? "확인 중…" : "지금 확인") { updates.check(manual: true) }
+                        .disabled(updates.busy)
+                }
+                SettingRow("새 버전 자동 확인", "새 버전이 있으면 알려만 드려요. 설치는 직접 눌러야 하고, 세션은 다시 시작할 때 이어서 열립니다.") {
+                    SettingSwitch("새 버전 자동 확인", isOn: $updates.autoCheck)
                 }
             }
             Section {
@@ -1261,12 +1262,10 @@ struct SettingsView: View {
             } header: {
                 Text("실험실")
             } footer: {
-                SettingNote("실험실 기능은 아직 다듬는 중이라 바뀌거나 없어질 수 있어요.")
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                SettingFooter("실험실 기능은 아직 다듬는 중이라 바뀌거나 없어질 수 있어요.")
             }
             Section("Claude Code 훅") {
-                LabeledContent("상태", value: model.hookStatus)
-                HStack {
+                SettingRow("훅 상태", model.hookStatus) {
                     Button("다시 확인") { model.ensureHooks() }
                     Button("훅 제거하고 종료", role: .destructive) { model.uninstallHooksAndQuit() }
                 }
