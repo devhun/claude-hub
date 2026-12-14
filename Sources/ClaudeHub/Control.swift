@@ -92,8 +92,28 @@ enum Control {
                 if let g = info["go"].flatMap(Int.init) { t.files.go(g) }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
                     let v = CodeViewer.shared
-                    self.report("file \(t.files.selected ?? "nil") rows=\(t.files.rows.count) ready=\(v.ready) lang=\(v.language) error=\(v.error ?? "-")")
+                    self.report("file \(t.files.selected ?? "nil") mode=\(t.files.mode.rawValue) rows=\(t.files.rows.count) ready=\(v.ready) lang=\(v.language) error=\(v.error ?? "-")")
                 }
+            }
+        case "input":
+            // 창에 입력을 보낸다 (button=3|4 마우스 엄지 버튼, key=자판 번호 를 ⌘ 와 함께, mod=control|shift)
+            if let w = NSApp.windows.first(where: { $0.isVisible && $0.frame.width > 600 }) {
+                let at = NSPoint(x: w.frame.width * 0.7, y: w.frame.height / 2)
+                var events: [NSEvent?] = []
+                if let b = info["button"].flatMap(Int64.init) {
+                    for type in [NSEvent.EventType.otherMouseDown, .otherMouseUp] {
+                        let cg = NSEvent.mouseEvent(with: type, location: at, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w.windowNumber,
+                                                    context: nil, eventNumber: 0, clickCount: 1, pressure: 1)?.cgEvent
+                        cg?.setIntegerValueField(.mouseEventButtonNumber, value: b)
+                        events.append(cg.flatMap(NSEvent.init(cgEvent:)))
+                    }
+                }
+                if let k = info["key"].flatMap(UInt16.init) {
+                    events.append(NSEvent.keyEvent(with: .keyDown, location: at, modifierFlags: info["mod"] == "control" ? .control : info["mod"] == "shift" ? [.command, .shift] : .command, timestamp: ProcessInfo.processInfo.systemUptime,
+                                                   windowNumber: w.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: k))
+                }
+                events.compactMap { $0 }.forEach { NSApp.postEvent($0, atStart: false) }
+                report("input " + events.map { e in e.map { "\($0.type.rawValue) window=\($0.window === w)" } ?? "nil" }.joined(separator: ", "))
             }
         case "server":
             // 언어 서버 (id=, do=install|remove|recheck). 결과에 상태를 적는다

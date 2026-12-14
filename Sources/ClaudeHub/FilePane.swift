@@ -7,6 +7,7 @@ struct SessionFilePane: View {
 
     var body: some View {
         RatioSplit(fraction: 0.24, minLeft: 200, minRight: 420) { tree } right: { viewer }
+            .background(FilePaneInput(files: files))
             .onAppear { files.appear() }
             .onDisappear { files.disappear() }
     }
@@ -136,9 +137,9 @@ private struct FileHeader: View {
         HStack(spacing: 10) {
             HStack(spacing: 2) {
                 Button { files.go(-1) } label: { Image(systemName: "chevron.left").frame(width: 20, height: 20).contentShape(Rectangle()) }
-                    .disabled(!files.canGoBack).keyboardShortcut("-", modifiers: .control).help("뒤로 (⌃-)").accessibilityLabel("뒤로")
+                    .disabled(!files.canGoBack).keyboardShortcut("-", modifiers: .control).help("뒤로 (⌘[ · ⌃- · 마우스 뒤로 버튼)").accessibilityLabel("뒤로")
                 Button { files.go(1) } label: { Image(systemName: "chevron.right").frame(width: 20, height: 20).contentShape(Rectangle()) }
-                    .disabled(!files.canGoForward).keyboardShortcut("-", modifiers: [.control, .shift]).help("앞으로 (⌃⇧-)").accessibilityLabel("앞으로")
+                    .disabled(!files.canGoForward).keyboardShortcut("-", modifiers: [.control, .shift]).help("앞으로 (⌘] · ⌃⇧- · 마우스 앞으로 버튼)").accessibilityLabel("앞으로")
             }
             .buttonStyle(.borderless)
             Text(title).font(.callout).lineLimit(1).truncationMode(.head).textSelection(.enabled)
@@ -250,6 +251,59 @@ enum FileIcon {
         case "zip", "gz", "tar", "dmg", "jar", "7z": ("doc.zipper", .secondary)
         case "pdf": ("doc.richtext", .red)
         default: ("doc", .secondary)
+        }
+    }
+}
+
+/// 파일 탭이 보이는 동안의 마우스 버튼과 단축키: 뒤로·앞으로(엄지 버튼, ⌘[ · ⌘]).
+/// 마우스 드라이버(Logi Options+ 등)는 설정에 따라 엄지 버튼을 신호 그대로, 스와이프, ⌘[ 중 하나로 보내므로 셋 다 받는다
+private struct FilePaneInput: NSViewRepresentable {
+    let files: FileBrowser
+
+    func makeNSView(context: Context) -> Catcher { Catcher() }
+    func updateNSView(_ v: Catcher, context: Context) { v.files = files }
+    static func dismantleNSView(_ v: Catcher, coordinator: ()) { v.stop() }
+
+    final class Catcher: NSView {
+        weak var files: FileBrowser?
+        private var monitor: Any?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            stop()
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.otherMouseDown, .otherMouseUp, .swipe, .keyDown]) { [weak self] e in
+                guard let self, let w = self.window, e.window === w, w.attachedSheet == nil, let files = self.files else { return e }
+                return self.handle(e, files) ? nil : e
+            }
+        }
+
+        func stop() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+        }
+
+        /// 처리했으면 true (다른 곳으로 보내지 않는다)
+        private func handle(_ e: NSEvent, _ files: FileBrowser) -> Bool {
+            switch e.type {
+            case .otherMouseDown:
+                guard e.buttonNumber == 3 || e.buttonNumber == 4 else { return false }
+                files.go(e.buttonNumber == 3 ? -1 : 1)
+            case .otherMouseUp:
+                return e.buttonNumber == 3 || e.buttonNumber == 4
+            case .swipe:
+                guard e.deltaX != 0 else { return false }
+                files.go(e.deltaX > 0 ? -1 : 1)
+            case .keyDown:
+                // 한글 입력 중에도 되도록 글자가 아니라 자판 위치로 본다
+                switch (e.modifierFlags.intersection([.command, .shift, .option, .control]), e.keyCode) {
+                case (.command, 33): files.go(-1)                        // ⌘[
+                case (.command, 30): files.go(1)                         // ⌘]
+                default: return false
+                }
+            default: return false
+            }
+            return true
         }
     }
 }
