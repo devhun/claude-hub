@@ -27,6 +27,10 @@ struct ClaudeHubApp: App {
             if let dir { GitWindowView(dir: dir) }
         }
 
+        // 폰·태블릿 브라우저 접속 (실험실)
+        Window("원격 접속", id: "remote") { RemoteWindow() }
+            .windowResizability(.contentSize)
+
         Settings {
             SettingsView().environmentObject(model).environmentObject(updates)
         }

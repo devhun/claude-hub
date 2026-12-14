@@ -41,6 +41,9 @@ struct ContentView: View {
             LoginSheet(session: s).environmentObject(model)
         }
         .toolbar {
+            if model.remoteLab {
+                ToolbarItem(placement: .primaryAction) { RemoteWebButton() }
+            }
             ToolbarItem(placement: .primaryAction) { RemoteToggle() }
             ToolbarItem(placement: .primaryAction) { NewSessionProfilePicker() }
             ToolbarItem(placement: .primaryAction) { NewSessionMenu() }
@@ -1195,6 +1198,7 @@ private struct NotificationStatusRow: View {
 }
 
 struct SettingsView: View {
+    @Environment(\.openWindow) private var openWindow
     @EnvironmentObject var model: AppModel
     @EnvironmentObject var updates: UpdateController
 
@@ -1246,6 +1250,19 @@ struct SettingsView: View {
                         Text(s).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
+            }
+            Section {
+                SettingRow("원격 접속", "폰·태블릿이나 다른 컴퓨터의 브라우저에서 세션을 보고 조작해요. 켜면 툴바에 버튼이 생기고, 거기서 접속을 열기 전에는 아무 기기도 들어올 수 없어요.") {
+                    if model.remoteLab {
+                        Button("설정…") { openWindow(id: "remote") }.accessibilityLabel("원격 접속 설정")
+                    }
+                    SettingSwitch("원격 접속", isOn: Binding(get: { model.remoteLab }, set: { model.setRemoteLab($0) }))
+                }
+            } header: {
+                Text("실험실")
+            } footer: {
+                SettingNote("실험실 기능은 아직 다듬는 중이라 바뀌거나 없어질 수 있어요.")
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             Section("Claude Code 훅") {
                 LabeledContent("상태", value: model.hookStatus)

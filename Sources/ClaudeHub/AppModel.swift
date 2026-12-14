@@ -23,6 +23,8 @@ final class SessionTab: ObservableObject, Identifiable {
     @Published var remote = false
     /// 이 세션이 올린 아티팩트 수 (사이드바 아이콘)
     @Published var artifactCount = 0
+    /// 올린 아티팩트 목록 (원격 접속 웹의 상태 막대용)
+    var artifacts: [Artifacts.Item] = []
     /// 마지막으로 실행 중일 때 Remote Control 이 켜져 있었는지 (종료 후에도 유지)
     var wantRemote = false
     var launchedAt = Date()
@@ -271,6 +273,11 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
     var hasRunning: Bool { tabs.contains { $0.running } }
 
     private let defaults = UserDefaults.standard
+    /// 설정 창 실험실의 "원격 접속". 켜면 툴바에 버튼이 생긴다.
+    /// CLAUDE_HUB_REMOTE=1 로 실행하면 켠 채로 시작한다 (개발·시험용).
+    /// 시험 인스턴스는 실제 앱과 UserDefaults 를 같이 쓰므로, 켠 상태를 읽지도 저장하지도 않는다
+    @Published private(set) var remoteLab = false
+    private static let remoteKey = "remoteWebRevealed"
     private var claude = ClaudeEnv.Resolved(claudePath: "claude", environment: ProcessInfo.processInfo.environment)
     private var quitting = false
     private var timer: Timer?
@@ -285,10 +292,22 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
         remoteForNew = defaults.bool(forKey: "remoteForNew")
         usageShowsRemaining = defaults.bool(forKey: "usageShowsRemaining")
         launchAtLogin = SMAppService.mainApp.status == .enabled
+        remoteLab = ProcessInfo.processInfo.environment["CLAUDE_HUB_REMOTE"] == "1"
+            || (!Paths.isTest && defaults.bool(forKey: Self.remoteKey))
         super.init()
         if let id = defaults.string(forKey: "newSessionProfile"), profiles.contains(where: { $0.id == id }) {
             newSessionProfileId = id
         }
+    }
+
+    /// 끄면 서버와 터널도 같이 끊고 원격 접속 창을 닫는다
+    func setRemoteLab(_ on: Bool) {
+        remoteLab = on
+        if !on {
+            RemoteHub.shared.setEnabled(false)
+            NSApp.windows.filter { $0.isVisible && $0.title == "원격 접속" }.forEach { $0.close() }
+        }
+        if !Paths.isTest { defaults.set(on, forKey: Self.remoteKey) }
     }
 
     // MARK: - 시작
@@ -346,6 +365,8 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
             }
         }
         resolveClaude(askToInstall: true)
+        // 원격 접속을 켜 둔 채로 앱을 껐으면 터널까지 다시 연다
+        if remoteLab { RemoteHub.shared.resumeIfEnabled() }
     }
 
     /// 셸에서 PATH 와 claude 위치를 알아낸 뒤, 있으면 훅 등록·세션 복원. 없으면 설치를 묻는다
@@ -955,12 +976,14 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
     func prepareQuit(completion: @escaping () -> Void) {
         save()
         quitting = true
+        // 원격 접속(터널·접속한 기기)을 먼저 끊고 세션을 끝낸다
+        RemoteHub.shared.shutdown()
         let running = tabs.filter { $0.terminal.process.running }
         running.forEach { $0.terminal.terminate() }
         let deadline = Date().addingTimeInterval(3)
         func wait() {
             let left = running.filter { $0.terminal.process.running }
-            if left.isEmpty || Date() > deadline {
+            if (left.isEmpty && !RemoteHub.shared.closing) || Date() > deadline {
                 left.forEach { kill($0.terminal.process.shellPid, SIGKILL) }
                 completion()
             } else {
@@ -1229,7 +1252,7 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
         let known = tabArtifacts
         DispatchQueue.global(qos: .utility).async {
             var found: [String: (sessionId: String, file: URL, size: Int, scanner: Artifacts.Scanner)] = [:]
-            var counts: [String: Int] = [:]
+            var lists: [String: [Artifacts.Item]] = [:]
             for (id, sid, root) in jobs {
                 // 세션 ID 가 바뀌었으면 (예: /clear) 새 기록 파일부터
                 var e = known[id].flatMap { $0.sessionId == sid ? $0 : nil }
@@ -1237,15 +1260,17 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
                 guard var entry = e else { continue }
                 let size = (try? FileManager.default.attributesOfItem(atPath: entry.file.path))?[.size] as? Int ?? -1
                 if size != entry.size {
-                    counts[id] = autoreleasepool { entry.scanner.read().count }
+                    lists[id] = autoreleasepool { entry.scanner.read() }
                     entry.size = size
                 }
                 found[id] = entry
             }
             DispatchQueue.main.async {
                 self.tabArtifacts = found
-                for (id, n) in counts {
-                    if let t = self.tabs.first(where: { $0.id == id }), t.artifactCount != n { t.artifactCount = n }
+                for (id, list) in lists {
+                    guard let t = self.tabs.first(where: { $0.id == id }) else { continue }
+                    t.artifacts = list
+                    if t.artifactCount != list.count { t.artifactCount = list.count }
                 }
                 self.tabArtifactsBusy = false
             }

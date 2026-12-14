@@ -123,6 +123,61 @@ enum Control {
                 }
             }
             report("git \(info["dir"] ?? "") \(info["tab"] ?? "")")
+        case "click":
+            // 제목에 title 이 들어간 창의 (x, y) 를 마우스로 누른다. 좌표는 창 왼쪽 위 기준 포인트. n=횟수
+            let t = info["title"] ?? ""
+            guard let w = NSApp.windows.first(where: { $0.isVisible && (t.isEmpty || $0.title.contains(t)) }) else { report("click 창 없음"); break }
+            let x = Double(info["x"] ?? "") ?? 0, y = Double(info["y"] ?? "") ?? 0
+            let p = NSPoint(x: x, y: w.frame.height - y)
+            let hit = w.contentView?.hitTest(w.contentView!.convert(p, from: nil))
+            w.makeKeyAndOrderFront(nil)
+            // 실제 연타처럼 clickCount 를 1, 2, 3… 으로 올려 큐에 넣는다 (sendEvent 는 추적 루프에서 멈춘다)
+            let n = Int(info["n"] ?? "1") ?? 1
+            for i in 0..<n {
+                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                    if let e = NSEvent.mouseEvent(with: type, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                  windowNumber: w.windowNumber, context: nil, eventNumber: i, clickCount: i + 1, pressure: 1) {
+                        NSApp.postEvent(e, atStart: false)
+                    }
+                }
+            }
+            let hitName = hit.map { String(describing: type(of: $0)) } ?? "nil"
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                self.report("click \(hitName)")
+            }
+        case "lab":
+            // 설정 창 실험실의 원격 접속 (on=1|0)
+            model.setRemoteLab(info["on"] == "1")
+            report("lab \(model.remoteLab)")
+        case "remote":
+            // 원격 접속 시험 (do=server|on|off|stop|code|local|approve|reject|remove|rename|retry, method= domain=)
+            let hub = RemoteHub.shared, tunnel = hub.tunnel
+            let method = info["method"].flatMap(RemoteTunnel.Method.init(rawValue:)) ?? tunnel.method
+            if let d = info["domain"] { tunnel.settings.domain = d }
+            switch info["do"] {
+            case "on": hub.turnOn(method)
+            case "off": hub.turnOff()
+            case "server": hub.setEnabled(true)
+            case "stop": hub.setEnabled(false)
+            case "code": hub.newCode()
+            case "local": hub.newCode(local: true)
+            case "approve": hub.approve()
+            case "reject": hub.reject()
+            case "remove": hub.devices.forEach(hub.remove)
+            case "rename": hub.devices.first.map { hub.rename($0, to: info["name"] ?? "") }
+            case "mackey":
+                // 고른 탭의 터미널에 실제 키 이벤트를 보낸다
+                if let t = model.tabs.first(where: { $0.id == info["id"] }), let w = t.terminal.window,
+                   let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                            windowNumber: w.windowNumber, context: nil, characters: "x", charactersIgnoringModifiers: "x", isARepeat: false, keyCode: 7) {
+                    w.makeFirstResponder(t.terminal)
+                    NSApp.postEvent(e, atStart: false)
+                }
+            case "retry": tunnel.retry()
+            case "take": tunnel.takeOver()
+            default: break
+            }
+            report("remote \(hub.pairURL ?? "-") on=\(hub.running) method=\(tunnel.method.rawValue) url=\(tunnel.address?.url ?? "-") link=\(tunnel.link) typed=\(hub.typedCode ?? "-") pending=\(hub.pending?.number ?? "-") devices=\(hub.devices.count) online=\(hub.online.count)")
         case "quit":
             report("quit")
             // 메인 큐 블록 안에서 바로 끝내면 세션 종료를 기다리는 단계가 돌지 못해 멈춘다
