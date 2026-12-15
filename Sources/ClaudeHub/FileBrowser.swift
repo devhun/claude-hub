@@ -49,6 +49,8 @@ final class FileBrowser: ObservableObject {
     @Published private(set) var children: [String: [FileNode]] = [:]
     @Published private(set) var expanded: Set<String> = []
     @Published private(set) var selected: String?
+    /// 트리에서 강조할 줄: 마지막으로 누른 폴더나 보고 있는 파일
+    @Published var focused: String?
     /// 다 읽은 파일과 그 내용 (다른 파일을 고른 직후에는 잠깐 앞의 파일이다)
     @Published private(set) var shown: (path: String, content: FileContent, stamp: Stamp)?
     @Published private(set) var error: String?
@@ -149,6 +151,7 @@ final class FileBrowser: ObservableObject {
 
     func select(_ path: String, pin: Bool = false) {
         defer { if pin { self.pin(path) } }
+        focused = path
         guard path != selected else { return }
         visit(Place(path: path))
         show(path, nil)
@@ -219,6 +222,7 @@ final class FileBrowser: ObservableObject {
         }
         openTab(path)
         selected = path
+        focused = path
         reveal(path)
         load(path, again: false)
         updateProject(path)

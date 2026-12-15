@@ -86,7 +86,7 @@ enum Control {
             // 파일 탭에서 폴더를 펼치거나(open=경로) 파일을 고른다(path=경로). 경로는 세션 폴더 기준, mode=view|source|hex, go=-1|1 은 뒤로·앞으로, pin=경로 는 고정해서 열기, close=경로|all 은 탭 닫기
             if let t = model.tabs.first(where: { $0.id == info["id"] }) {
                 let full = { (p: String) in (t.files.root as NSString).appendingPathComponent(p) }
-                if let d = info["open"] { t.files.toggle(full(d)) }
+                if let d = info["open"] { t.files.focused = full(d); t.files.toggle(full(d)) }
                 if let p = info["path"] { t.files.select(full(p)) }
                 if let m = info["mode"].flatMap(FileMode.init) { t.files.mode = m }
                 if let p = info["pin"] { t.files.select(full(p), pin: true) }

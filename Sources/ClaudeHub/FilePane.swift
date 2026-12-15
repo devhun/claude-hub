@@ -63,9 +63,9 @@ struct SessionFilePane: View {
         }
         .opacity(n.name.hasPrefix(".") ? 0.65 : 1)
         .padding(.leading, CGFloat(level) * 14 + 4).padding(.trailing, 6).padding(.vertical, 3)
-        .background(n.path == files.selected ? SwiftUI.Color.accentColor.opacity(0.25) : .clear, in: RoundedRectangle(cornerRadius: 5))
+        .background(n.path == files.focused ? SwiftUI.Color.accentColor.opacity(0.25) : .clear, in: RoundedRectangle(cornerRadius: 5))
         .contentShape(Rectangle())
-        .onTapGesture { if n.isDirectory { files.toggle(n.path) } else { files.select(n.path) } }
+        .onTapGesture { files.focused = n.path; if n.isDirectory { files.toggle(n.path) } else { files.select(n.path) } }
         .simultaneousGesture(TapGesture(count: 2).onEnded { if !n.isDirectory { files.select(n.path, pin: true) } })
         .contextMenu {
             Button("경로 복사") { copy(n.path) }
