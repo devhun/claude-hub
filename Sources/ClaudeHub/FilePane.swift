@@ -1,4 +1,5 @@
 import SwiftUI
+import PDFKit
 import UniformTypeIdentifiers
 
 /// 세션 화면의 파일 탭. 왼쪽: 세션을 연 폴더의 파일 트리, 오른쪽: 고른 파일의 내용 (코드는 고쳐서 ⌘S 로 저장)
@@ -138,6 +139,7 @@ struct SessionFilePane: View {
             else { MarkdownFileView(text: s, path: path).id(path) }
         case .image(let img, let s):
             if files.mode == .source, let s { code(path, s) } else { ImageFileView(image: img) }
+        case .pdf(let doc): PDFFileView(document: doc)
         case .binary: EmptyView()
         case .notice(let s): center(s)
         }
@@ -275,6 +277,7 @@ private struct FileHeader: View {
         case .code: if !code.language.isEmpty { parts.append(code.language) }
         case .markdown: parts.append("Markdown")
         case .image(let img, _): if let s = ImageFileView.pixels(img) { parts.append("\(Int(s.width)) × \(Int(s.height))") }
+        case .pdf(let doc): parts.append("PDF · \(doc.pageCount)쪽")
         case .binary: parts.append("바이너리")
         case .notice: break
         }
@@ -464,6 +467,29 @@ private struct RowMarker: NSViewRepresentable {
            m.visibleRect.contains(m.convert(p, from: nil)) { return m.path }
         for v in view.subviews { if let found = path(at: p, in: v) { return found } }
         return nil
+    }
+}
+
+/// PDF 를 쪽을 이어 보여 준다. 창 너비에 맞추고, 확대·축소·글 선택·검색(⌘F 는 PDFKit 기본)이 된다
+private struct PDFFileView: NSViewRepresentable {
+    let document: PDFDocument
+
+    func makeNSView(context: Context) -> PDFView {
+        let v = PDFView()
+        v.autoScales = true
+        v.displayMode = .singlePageContinuous
+        v.displaysPageBreaks = true
+        v.backgroundColor = .windowBackgroundColor
+        v.document = document
+        return v
+    }
+
+    func updateNSView(_ v: PDFView, context: Context) {
+        guard v.document !== document else { return }
+        // 파일이 바뀌어 다시 읽었으면 보던 쪽을 지킨다
+        let page = v.currentPage.flatMap { v.document?.index(for: $0) } ?? 0
+        v.document = document
+        if let p = document.page(at: min(page, max(document.pageCount - 1, 0))) { v.go(to: p) }
     }
 }
 

@@ -1,3 +1,4 @@
+import PDFKit
 import AppKit
 import CoreServices
 
@@ -14,6 +15,8 @@ enum FileContent {
     case markdown(String)
     /// 그림. SVG 는 원문도 볼 수 있다
     case image(NSImage, source: String?)
+    /// PDF. 쪽을 넘기며 본다
+    case pdf(PDFDocument)
     /// 글이 아니거나 너무 큰 파일. 16진수로 보여 준다
     case binary
     case notice(String)
@@ -23,6 +26,7 @@ enum FileContent {
         case .code: [.source, .hex]
         case .markdown: [.view, .source, .hex]
         case .image(_, let s): s == nil ? [.view, .hex] : [.view, .source, .hex]
+        case .pdf: [.view, .hex]
         case .binary: [.hex]
         case .notice: []
         }
@@ -331,6 +335,11 @@ final class FileBrowser: ObservableObject {
         // 파이프·장치 파일은 읽으면 끝나지 않을 수 있다
         guard let v, v.isRegularFile == true else { return (stamp, .notice(v == nil ? "파일이 없어요. 지워졌거나 옮겨졌을 수 있어요." : "보여 줄 수 없는 종류의 파일이에요.")) }
         let ext = url.pathExtension.lowercased()
+        // PDF 는 필요한 쪽만 그때그때 읽으므로 크기를 따지지 않는다
+        if ext == "pdf" {
+            if let doc = PDFDocument(url: url) { return (stamp, doc.isLocked ? .notice("암호가 걸린 PDF 는 열 수 없어요.") : .pdf(doc)) }
+            return (stamp, .binary)
+        }
         let isImage = images.contains(ext)
         let limit = isImage ? maxImage : maxText
         guard stamp.size <= limit else { return (stamp, .binary) }
