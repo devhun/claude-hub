@@ -1281,6 +1281,9 @@ struct SettingsView: View {
                     }
                     SettingSwitch("원격 접속", isOn: Binding(get: { model.remoteLab }, set: { model.setRemoteLab($0) }))
                 }
+                SettingRow("저장할 때 prettier 적용", "파일 탭에서 ⌘S 로 저장할 때 프로젝트에 설치된 prettier 로 정리해요. prettier 설정 파일과 node_modules 안의 prettier 가 둘 다 있을 때만 동작하고, ⌘Z 한 번이면 정리 전으로 돌아가요.") {
+                    SettingSwitch("저장할 때 prettier 적용", isOn: $model.prettierOnSave)
+                }
             } header: {
                 Text("실험실")
             } footer: {

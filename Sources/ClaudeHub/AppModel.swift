@@ -230,6 +230,10 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
     @Published var notifyWaiting: Bool { didSet { defaults.set(notifyWaiting, forKey: "notifyWaiting") } }
     /// 새 세션을 Remote Control 을 켠 채로 시작할지
     @Published var remoteForNew: Bool { didSet { defaults.set(remoteForNew, forKey: "remoteForNew") } }
+    /// 설정 창 실험실의 "저장할 때 prettier 적용". 시험 인스턴스는 저장하지 않는다 (CLAUDE_HUB_PRETTIER=1 이면 켠 채로 시작)
+    @Published var prettierOnSave: Bool {
+        didSet { if !Paths.isTest { defaults.set(prettierOnSave, forKey: "prettierOnSave") } }
+    }
     /// 사이드바 사용량을 남은 양으로 보여 줄지 (기본: 사용한 양)
     @Published var usageShowsRemaining: Bool {
         didSet { defaults.set(usageShowsRemaining, forKey: "usageShowsRemaining") }
@@ -314,6 +318,8 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
         notifyWaiting = defaults.bool(forKey: "notifyWaiting")
         remoteForNew = defaults.bool(forKey: "remoteForNew")
         usageShowsRemaining = defaults.bool(forKey: "usageShowsRemaining")
+        prettierOnSave = ProcessInfo.processInfo.environment["CLAUDE_HUB_PRETTIER"] == "1"
+            || (!Paths.isTest && defaults.bool(forKey: "prettierOnSave"))
         launchAtLogin = SMAppService.mainApp.status == .enabled
         remoteLab = ProcessInfo.processInfo.environment["CLAUDE_HUB_REMOTE"] == "1"
             || (!Paths.isTest && defaults.bool(forKey: Self.remoteKey))

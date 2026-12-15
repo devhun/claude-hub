@@ -295,8 +295,31 @@ enum Control {
             w.makeKeyAndOrderFront(nil)
             // 실제 연타처럼 clickCount 를 1, 2, 3… 으로 올려 큐에 넣는다 (sendEvent 는 추적 루프에서 멈춘다)
             let n = Int(info["n"] ?? "1") ?? 1
+            // right=1: 오른쪽 클릭. 메뉴가 떠 있는 동안은 이 채널이 막히므로, 메뉴째로 찍어 shot=이름.png 에 두고 Esc 로 닫는다
+            let right = info["right"] == "1"
+            if right, let name = info["shot"] {
+                let dir = Self.dir
+                let timer = Timer(timeInterval: 0.8, repeats: false) { _ in
+                    let r = CGRect(x: w.frame.minX, y: (NSScreen.screens.first?.frame.height ?? 0) - w.frame.maxY, width: w.frame.width, height: w.frame.height)
+                    // 이 앱의 창(메뉴 포함)만 찍는다. 다른 앱 창까지 찍으면 화면 기록 권한을 묻는다
+                    let mine = (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? [])
+                        .filter { ($0[kCGWindowOwnerPID as String] as? Int32) == getpid() }
+                        .compactMap { ($0[kCGWindowNumber as String] as? NSNumber).map { UnsafeRawPointer(bitPattern: $0.uintValue) } }
+                    var raw = mine
+                    if let ids = CFArrayCreate(nil, &raw, raw.count, nil),
+                       let img = CGImage(windowListFromArrayScreenBounds: r, windowArray: ids, imageOption: .bestResolution),
+                       let png = NSBitmapImageRep(cgImage: img).representation(using: .png, properties: [:]) {
+                        try? png.write(to: dir.appendingPathComponent(name + ".png"))
+                    }
+                    if let esc = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                  windowNumber: w.windowNumber, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53) {
+                        NSApp.postEvent(esc, atStart: false)
+                    }
+                }
+                RunLoop.main.add(timer, forMode: .common)
+            }
             for i in 0..<n {
-                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                for type in right ? [NSEvent.EventType.rightMouseDown, .rightMouseUp] : [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
                     if let e = NSEvent.mouseEvent(with: type, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                                   windowNumber: w.windowNumber, context: nil, eventNumber: i, clickCount: i + 1, pressure: 1) {
                         NSApp.postEvent(e, atStart: false)

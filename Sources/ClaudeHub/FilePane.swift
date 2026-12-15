@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// 세션 화면의 파일 탭. 왼쪽: 세션을 연 폴더의 파일 트리, 오른쪽: 고른 파일의 내용 (코드는 고쳐서 ⌘S 로 저장)
 struct SessionFilePane: View {
@@ -18,6 +19,10 @@ struct SessionFilePane: View {
         VStack(spacing: 0) {
             HStack {
                 Text((files.root as NSString).lastPathComponent).font(.headline).lineLimit(1).help(files.root)
+                    .contextMenu {
+                        Button("경로 복사") { copy(files.root) }
+                        if VSCode.app != nil { Button("VS Code 로 열기") { VSCode.open(files.root) } }
+                    }
                 Spacer()
                 Button { files.collapseAll() } label: { Image(systemName: "arrow.down.right.and.arrow.up.left") }
                     .help("폴더 모두 접기").disabled(files.expanded.isEmpty)
@@ -67,7 +72,21 @@ struct SessionFilePane: View {
         .contentShape(Rectangle())
         .onTapGesture { files.focused = n.path; if n.isDirectory { files.toggle(n.path) } else { files.select(n.path) } }
         .simultaneousGesture(TapGesture(count: 2).onEnded { if !n.isDirectory { files.select(n.path, pin: true) } })
+        // 오른쪽 클릭하면 그 줄을 먼저 선택해 메뉴가 어느 항목의 것인지 보이게 한다 (FilePaneInput 이 이 표시로 줄을 찾는다)
+        .background(RowMarker(path: n.path))
         .contextMenu {
+            if n.isDirectory {
+                Button("Finder 에서 열기") { NSWorkspace.shared.open(URL(fileURLWithPath: n.path)) }
+                if VSCode.app != nil { Button("VS Code 로 열기") { VSCode.open(n.path) } }
+            } else {
+                // 기본 앱이 터미널이면 파일을 실행해 버리므로 "열기" 는 빼고 "다음으로 열기" 만 둔다
+                if let app = OpenWithMenu.defaultApp(n.path), !OpenWithMenu.isTerminal(app) {
+                    Button("열기 (\(OpenWithMenu.name(app)))") { NSWorkspace.shared.open(URL(fileURLWithPath: n.path)) }
+                }
+                OpenWithMenu(path: n.path)
+                Button("Finder 에서 보기") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: n.path)]) }
+            }
+            Divider()
             Button("경로 복사") { copy(n.path) }
             Button("상대 경로 복사") { copy(relative(n.path)) }
         }
@@ -378,9 +397,9 @@ private struct FilePaneInput: NSViewRepresentable {
             super.viewDidMoveToWindow()
             stop()
             guard window != nil else { return }
-            monitor = NSEvent.addLocalMonitorForEvents(matching: [.otherMouseDown, .otherMouseUp, .swipe, .keyDown]) { [weak self] e in
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.rightMouseDown, .leftMouseDown, .otherMouseDown, .otherMouseUp, .swipe, .keyDown]) { [weak self] e in
                 guard let self, let w = self.window, e.window === w, w.attachedSheet == nil, let files = self.files else { return e }
-                return self.handle(e, files) ? nil : e
+                return self.handle(e, files, w) ? nil : e
             }
         }
 
@@ -390,8 +409,13 @@ private struct FilePaneInput: NSViewRepresentable {
         }
 
         /// 처리했으면 true (다른 곳으로 보내지 않는다)
-        private func handle(_ e: NSEvent, _ files: FileBrowser) -> Bool {
+        private func handle(_ e: NSEvent, _ files: FileBrowser, _ w: NSWindow) -> Bool {
             switch e.type {
+            case .rightMouseDown, .leftMouseDown:
+                // 메뉴가 뜨기 전에 오른쪽 클릭(control 클릭)한 트리 줄을 선택한다. 클릭은 그대로 흘려보낸다
+                let menuClick = e.type == .rightMouseDown || e.modifierFlags.contains(.control)
+                if menuClick, let root = w.contentView, let p = RowMarker.path(at: e.locationInWindow, in: root) { files.focused = p }
+                return false
             case .otherMouseDown:
                 if e.buttonNumber == 2, let p = files.hovered { files.close([p]); return true }
                 guard e.buttonNumber == 3 || e.buttonNumber == 4 else { return false }
@@ -419,5 +443,97 @@ private struct FilePaneInput: NSViewRepresentable {
             }
             return true
         }
+    }
+}
+
+/// 트리 줄 뒤에 까는 표시. 클릭은 받지 않고, 오른쪽 클릭한 자리가 어느 줄인지 찾는 데만 쓴다
+private struct RowMarker: NSViewRepresentable {
+    let path: String
+
+    func makeNSView(context: Context) -> Marker { Marker() }
+    func updateNSView(_ v: Marker, context: Context) { v.path = path }
+
+    final class Marker: NSView {
+        var path = ""
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+
+    /// 창 좌표 p 에 있는 줄의 경로
+    static func path(at p: NSPoint, in view: NSView) -> String? {
+        if let m = view as? Marker, !m.isHiddenOrHasHiddenAncestor, m.bounds.contains(m.convert(p, from: nil)),
+           m.visibleRect.contains(m.convert(p, from: nil)) { return m.path }
+        for v in view.subviews { if let found = path(at: p, in: v) { return found } }
+        return nil
+    }
+}
+
+/// Finder 의 "다음으로 열기": 이 파일을 열 수 있는 앱 목록. 기본 앱을 맨 위에 둔다
+private struct OpenWithMenu: View {
+    let path: String
+
+    var body: some View {
+        let url = URL(fileURLWithPath: path)
+        let apps = Self.apps(for: url)
+        Menu("다음으로 열기") {
+            ForEach(Array(apps.enumerated()), id: \.element) { i, app in
+                Button {
+                    NSWorkspace.shared.open([url], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
+                } label: {
+                    Label { Text(Self.name(app) + (i == 0 ? " (기본)" : "") + (Self.isTerminal(app) ? " — 실행" : "")) } icon: { Image(nsImage: Self.icon(app)) }
+                }
+                if i == 0 && apps.count > 1 { Divider() }
+            }
+            if !apps.isEmpty { Divider() }
+            Button("다른 앱…") { Self.choose(url) }
+        }
+    }
+
+    private static func apps(for url: URL) -> [URL] {
+        let all = NSWorkspace.shared.urlsForApplications(toOpen: url)
+        guard let main = NSWorkspace.shared.urlForApplication(toOpen: url) else { return all }
+        var seen = Set<String>([main.path])
+        // 같은 앱이 여러 곳에 깔려 있으면 이름이 겹쳐 보이므로 하나만 남긴다
+        var names = Set<String>([name(main)])
+        return [main] + all.filter { seen.insert($0.path).inserted && names.insert(name($0)).inserted }
+            .sorted { name($0).localizedStandardCompare(name($1)) == .orderedAscending }
+    }
+
+    static func defaultApp(_ path: String) -> URL? { NSWorkspace.shared.urlForApplication(toOpen: URL(fileURLWithPath: path)) }
+
+    /// 파일을 열면 실행해 버리는 앱 (터미널)
+    static func isTerminal(_ app: URL) -> Bool {
+        let id = Bundle(url: app)?.bundleIdentifier ?? ""
+        return ["com.apple.Terminal", "com.googlecode.iterm2", "dev.warp.Warp-Stable", "com.mitchellh.ghostty", "net.kovidgoyal.kitty", "io.alacritty"].contains(id)
+    }
+
+    static func name(_ app: URL) -> String { FileManager.default.displayName(atPath: app.path).replacingOccurrences(of: ".app", with: "") }
+
+    private static func icon(_ app: URL) -> NSImage {
+        let i = NSWorkspace.shared.icon(forFile: app.path)
+        i.size = NSSize(width: 16, height: 16)
+        return i
+    }
+
+    /// 목록에 없는 앱을 골라 연다
+    private static func choose(_ url: URL) {
+        let panel = NSOpenPanel()
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        panel.allowedContentTypes = [.application]
+        panel.prompt = "열기"
+        panel.message = "‘\(url.lastPathComponent)’ 을 열 앱을 고르세요"
+        guard panel.runModal() == .OK, let app = panel.url else { return }
+        NSWorkspace.shared.open([url], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
+    }
+}
+
+/// 설치된 VS Code 로 폴더를 연다
+enum VSCode {
+    static var app: URL? {
+        NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.microsoft.VSCode")
+            ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.microsoft.VSCodeInsiders")
+    }
+    static func open(_ path: String) {
+        guard let app else { return }
+        NSWorkspace.shared.open([URL(fileURLWithPath: path)], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
     }
 }

@@ -238,16 +238,20 @@ final class FileBrowser: ObservableObject {
         updateProject(path)
     }
 
+    /// 내용 아래에 잠깐 알림을 띄운다
+    func flash(_ text: String, seconds: Double = 3) {
+        notice = text
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            if self?.notice == text { self?.notice = nil }
+        }
+    }
+
     /// Markdown 안의 상대 경로 링크: 파일은 고정 탭으로 열고(#제목이 있으면 그리로), 폴더는 트리에서 펼친다
     func openLink(_ path: String, anchor: String) {
         var dir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: path, isDirectory: &dir) else {
-            let text = "링크한 파일이 없어요: " + relativeToRoot(path)
-            notice = text
-            Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: 3_000_000_000)
-                if self?.notice == text { self?.notice = nil }
-            }
+            flash("링크한 파일이 없어요: " + relativeToRoot(path))
             return
         }
         if dir.boolValue {

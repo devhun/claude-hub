@@ -181,7 +181,9 @@ extension CodeViewer {
     func save(_ path: String, force: Bool = false) async -> Bool {
         guard let r = try? await web.callAsyncJavaScript("return textOf(path)", arguments: ["path": path], contentWorld: .page) as? [String],
               r.count == 2 else { return false }
-        let text = r[0], base = r[1]
+        var text = r[0]
+        let base = r[1]
+        if !force, AppModel.shared.prettierOnSave { text = await prettier(path, text) }
         let result = await Task.detached(priority: .userInitiated) { Self.write(path, text, base: base, force: force) }.value
         switch result {
         case .ok:
@@ -206,6 +208,30 @@ extension CodeViewer {
             return false
         }
     }
+
+    /// 프로젝트의 prettier 로 정리해 편집기에 넣고, 저장할 내용을 돌려준다. 못 하면 원래 내용 그대로
+    private func prettier(_ path: String, _ text: String) async -> String {
+        let env = AppModel.shared.toolEnvironment
+        switch await Task.detached(priority: .userInitiated, operation: { Prettier.format(path, text, env: env) }).value {
+        case .skip:
+            return text
+        case .notInstalled(let folder):
+            // 프로젝트마다 한 번만 알린다
+            if Self.toldNotInstalled.insert(folder).inserted {
+                files?.flash("prettier 설정은 있는데 설치가 안 돼 있어요. npm install 하면 저장할 때 정리돼요.", seconds: 6)
+            }
+            return text
+        case .failed(let why):
+            files?.flash("prettier 로 정리하지 못해 그대로 저장했어요: " + why, seconds: 6)
+            return text
+        case .formatted(let after):
+            // 그 사이 더 고쳤으면 넣지 않고 고친 그대로 저장한다
+            let applied = try? await web.callAsyncJavaScript("return format(path, before, after)",
+                                                           arguments: ["path": path, "before": text, "after": after], contentWorld: .page) as? Bool
+            return applied == true ? after : text
+        }
+    }
+    private static var toldNotInstalled: Set<String> = []
 
     /// 원래 파일의 인코딩(BOM·UTF-16·한글 완성형)대로 쓴다. 제자리에 써서 권한·링크를 지킨다
     nonisolated static func write(_ path: String, _ text: String, base: String, force: Bool) -> SaveResult {

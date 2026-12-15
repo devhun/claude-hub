@@ -50,6 +50,21 @@ function reload(path, text) {
   else { m.pushStackElement(); m.pushEditOperations([], edit, () => null); m.pushStackElement(); }
   markSaved(m, text);
 }
+/** 저장 전에 prettier 로 정리한 결과를 넣는다. 그 사이 더 고쳤으면 넣지 않는다 (false).
+ *  바뀐 부분만 바꿔 커서·스크롤을 지키고, ⌘Z 한 번에 정리만 되돌린다 */
+function format(path, before, after) {
+  const m = modelOf(path);
+  if (!m || m.getValue() !== before) return false;
+  let a = 0, b = 0;
+  while (a < before.length && a < after.length && before[a] === after[a]) a++;
+  while (b < before.length - a && b < after.length - a && before[before.length - 1 - b] === after[after.length - 1 - b]) b++;
+  const s = m.getPositionAt(a), e = m.getPositionAt(before.length - b);
+  const range = { startLineNumber: s.lineNumber, startColumn: s.column, endLineNumber: e.lineNumber, endColumn: e.column };
+  const edit = [{ range, text: after.slice(a, after.length - b) }];
+  if (m === model) { editor.pushUndoStop(); editor.executeEdits('prettier', edit); editor.pushUndoStop(); }
+  else { m.pushStackElement(); m.pushEditOperations([], edit, () => null); m.pushStackElement(); }
+  return true;
+}
 /** 디스크가 바뀌었지만 고친 내용을 지킨다. 저장하면 이 디스크 내용 위에 덮어쓴다 */
 function keepMine(path, text) { const m = modelOf(path); if (m) m.hubSaved = text; }
 /** 고친 내용을 버린다 */
