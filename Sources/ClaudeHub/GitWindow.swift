@@ -674,6 +674,8 @@ struct GitRepoBody: View {
         Group {
             if !repo.loaded {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if repo.root == nil, AppleTools.git == nil {
+                GitMissingView { Task { await repo.refresh() } }
             } else if repo.root == nil {
                 Text("git 저장소가 아니에요\n\(dir)")
                     .multilineTextAlignment(.center)

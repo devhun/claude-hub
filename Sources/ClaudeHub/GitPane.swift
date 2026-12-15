@@ -145,6 +145,10 @@ struct SessionGitPane: View {
     @State private var scanning = false
 
     var body: some View {
+        if AppleTools.git == nil { GitMissingView { scan() } } else { repos }
+    }
+
+    private var repos: some View {
         RatioSplit(fraction: 0.22, minLeft: 200, minRight: 520) {
             VStack(spacing: 0) {
                 HStack {

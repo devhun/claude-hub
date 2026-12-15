@@ -465,6 +465,11 @@ struct LanguageServerSettings: View {
 
     var body: some View {
         Section {
+            AppleToolsSetting()
+        } header: {
+            Text("개발 도구")
+        }
+        Section {
             SettingRow("TypeScript · JavaScript", "앱에 들어 있어요.") { Text("기본 제공").foregroundStyle(.secondary) }
             ForEach(LanguageServer.all) { s in
                 let state = servers.status[s.id] ?? .missing

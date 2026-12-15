@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 
 /// Apple 명령줄 도구(Command Line Tools). git 과 Swift·C 언어 서버가 들어 있다.
 /// 설치되지 않은 Mac 의 /usr/bin/git 은 실행할 때마다 macOS 설치 창을 띄우기만 하므로, 부르기 전에 진짜 도구가 있는지 확인한다
@@ -65,5 +66,43 @@ final class AppleTools: ObservableObject {
     private static var installerOpen: Bool {
         if let s = simulated { return FileManager.default.fileExists(atPath: s + "/installing") }
         return !NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dt.CommandLineTools.installondemand").isEmpty
+    }
+}
+
+/// git 이 없는 Mac 에서 Git 화면에 보여 주는 설치 안내
+struct GitMissingView: View {
+    @ObservedObject private var tools = AppleTools.shared
+    /// 설치가 끝났을 때
+    let done: () -> Void
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "arrow.triangle.branch").font(.system(size: 28)).foregroundStyle(.secondary)
+            Text("이 Mac 에 git 이 없어요").font(.headline)
+            Text(tools.installing ? AppleTools.waiting : "Apple 명령줄 도구를 설치하면 쓸 수 있어요. 무료이고 약 3GB 예요.\nSwift·C 함수 이동과 코드 힌트도 함께 켜져요.")
+                .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            if let e = tools.error { Text(e).font(.callout).foregroundStyle(.orange).multilineTextAlignment(.center) }
+            if tools.installing { ProgressView().controlSize(.small) } else { Button("Apple 명령줄 도구 설치") { tools.install() } }
+        }
+        .padding()
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onChange(of: tools.installing) { on in if !on, AppleTools.git != nil { done() } }
+    }
+}
+
+/// 설정의 Apple 명령줄 도구 줄
+struct AppleToolsSetting: View {
+    @ObservedObject private var tools = AppleTools.shared
+
+    var body: some View {
+        let git = AppleTools.git
+        SettingRow(title: "Apple 명령줄 도구") {
+            SettingNote(tools.error ?? (tools.installing ? AppleTools.waiting : git != nil ? "git: " + git!.path : "Git 화면과 Swift·C 언어 서버에 필요해요. 무료이고 약 3GB 예요."),
+                        tools.error == nil ? .secondary : .orange)
+        } control: {
+            if tools.installing { ProgressView().controlSize(.small) }
+            else if git != nil { Text("설치됨").foregroundStyle(.secondary) }
+            else { Button("설치") { tools.install() }.accessibilityLabel("Apple 명령줄 도구 설치") }
+        }
     }
 }
