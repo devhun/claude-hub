@@ -174,6 +174,14 @@ enum RemotePage {
     #screen > div { white-space:pre; height:1.25em; overflow:hidden; }
     #screen i { font-style:normal; display:inline-block; height:1.25em; vertical-align:top; text-align:center; overflow:visible; }
     #screen .n { width:1ch; } #screen .w { width:2ch; }
+    #screen .g::before { content:''; display:inline-block; vertical-align:middle; margin-top:-.15em; background:currentColor; }
+    #screen .g-dot::before { width:.55em; height:.55em; border-radius:50%; }
+    #screen .g-sq::before { width:.5em; height:.5em; }
+    #screen .g-pa::before { width:.5em; height:.55em; background:linear-gradient(90deg, currentColor 35%, transparent 35% 65%, currentColor 65%); }
+    #screen .g-r::before, #screen .g-l::before { width:.5em; height:.6em; }
+    #screen .g-u::before, #screen .g-d::before { width:.6em; height:.5em; }
+    #screen .g-r::before { clip-path:polygon(0 0, 100% 50%, 0 100%); } #screen .g-l::before { clip-path:polygon(100% 0, 0 50%, 100% 100%); }
+    #screen .g-u::before { clip-path:polygon(50% 0, 100% 100%, 0 100%); } #screen .g-d::before { clip-path:polygon(0 0, 100% 0, 50% 100%); }
     #screen .cur { position:relative; }
     #cursor { position:absolute; top:0; width:1ch; height:1.25em; background:#e6e6e8; opacity:.45; pointer-events:none; }
     #ended { display:flex; gap:12px; align-items:center; justify-content:space-between; padding:10px 14px; background:#36363a; }
@@ -981,11 +989,13 @@ enum RemotePage {
     $('gback').onclick = () => { git.pick = true; drawGit(); };
 
     // ── 터미널
+    // Claude 가 쓰는 기호 중 안드로이드·iPad 글꼴에 없거나 이모지로 그려지는 것은 직접 그린다
+    const GLYPHS = { '⏺': 'g-dot', '⏵': 'g-r', '⏴': 'g-l', '⏶': 'g-u', '⏷': 'g-d', '⏹': 'g-sq', '⏸': 'g-pa' };
     function line(runs) {
       const d = el('div');
       for (const [text, fg, bg, f, kind] of runs) {
         const s = el('span');
-        if (kind) for (const c of text.split('\x1f')) s.append(el('i', kind === 2 ? 'w' : 'n', c)); else s.textContent = text;
+        if (kind) for (const c of text.split('\x1f')) s.append(GLYPHS[c] ? el('i', 'n g ' + GLYPHS[c]) : el('i', kind === 2 ? 'w' : 'n', c)); else s.textContent = text;
         if (fg) s.style.color = fg; if (bg) s.style.background = bg;
         if (f & 1) s.style.fontWeight = '700'; if (f & 4) s.style.fontStyle = 'italic'; if (f & 8) s.style.opacity = '.6';
         if (f & 18) s.style.textDecoration = ((f & 2) ? 'underline ' : '') + ((f & 16) ? 'line-through' : '');
