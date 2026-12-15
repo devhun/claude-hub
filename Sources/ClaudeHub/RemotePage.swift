@@ -171,7 +171,7 @@ enum RemotePage {
     #chips, #keys, #stat-items { touch-action:pan-x pinch-zoom; }
     #term.alt { touch-action:pan-x pinch-zoom; }  /* 세로로 끄는 것은 직접 처리한다 */
     #screen { font-family:"SF Mono", Menlo, "Roboto Mono", "Noto Sans Mono", ui-monospace, monospace; line-height:1.25; width:max-content; min-width:100%; font-variant-ligatures:none; }
-    #screen > div { white-space:pre; height:1.25em; }
+    #screen > div { white-space:pre; height:1.25em; overflow:hidden; }
     #screen i { font-style:normal; display:inline-block; height:1.25em; vertical-align:top; text-align:center; overflow:visible; }
     #screen .n { width:1ch; } #screen .w { width:2ch; }
     #screen .cur { position:relative; }
@@ -204,14 +204,14 @@ enum RemotePage {
     .conv .msg { margin:0 0 12px; }
     .conv .u { background:rgba(255,255,255,.08); padding:4px 8px; white-space:pre-wrap; word-break:break-word; }
     .conv .u::before { content:'> '; color:#8c8c8c; }
-    .conv .b { display:grid; grid-template-columns:auto 1fr; gap:8px; }
+    .conv .b { display:grid; grid-template-columns:auto minmax(0, 1fr); gap:8px; }
     .conv .b > .m { min-width:0; }
     .conv .bul { line-height:inherit; }
     .conv .dim { color:#8c8c8c; }
     .conv .err { color:#ff6b62; }
     .conv .tt b { font-weight:700; }
     .conv .tt { word-break:break-all; }
-    .conv .out { display:grid; grid-template-columns:auto 1fr; gap:8px; color:#8c8c8c; }
+    .conv .out { display:grid; grid-template-columns:auto minmax(0, 1fr); gap:8px; color:#8c8c8c; }
     .conv .out .ln { white-space:pre; overflow:hidden; text-overflow:ellipsis; }
     .conv .diff { white-space:pre; overflow:hidden; text-overflow:ellipsis; color:#e6e6e6; }
     .conv .diff.add { background:rgb(33,92,41); } .conv .diff.del { background:rgb(115,31,31); }
@@ -226,7 +226,7 @@ enum RemotePage {
     .conv .md pre { background:rgba(255,255,255,.06); border-radius:6px; padding:10px; overflow-x:auto; margin:0 0 8px; }
     .conv .md pre code { color:inherit; }
     .conv .md ul { list-style:none; padding:0; margin:0 0 8px; }
-    .conv .md li { display:grid; grid-template-columns:auto 1fr; gap:6px; margin-bottom:3px; }
+    .conv .md li { display:grid; grid-template-columns:auto minmax(0, 1fr); gap:6px; margin-bottom:3px; }
     .conv .md li .mk { color:#8c8c8c; }
     .conv .md li .tx { white-space:pre-wrap; word-break:break-word; }
     .conv .md blockquote { margin:0 0 8px; padding-left:10px; border-left:3px solid rgba(255,255,255,.25); color:#a8a8a8; white-space:pre-wrap; }
@@ -1028,6 +1028,8 @@ enum RemotePage {
       const room = $('term').clientWidth - 16;
       const s = !own && meta && room > 0 ? Math.min(28, Math.max(4, zoom * Math.min(font, Math.max(6, font * room / (charWidth() * meta.cols))))) : font;
       $('screen').style.fontSize = Math.floor(s * 10) / 10 + 'px';
+      // 터미널 폭만큼만 그린다. 폭을 줄이기 전에 그린 줄은 예전 길이로 남아 화면을 옆으로 밀어낸다
+      $('screen').style.width = meta ? meta.cols + 'ch' : '';
     }
     function fitted(m) {
       const lost = own && !m.own;
@@ -1128,13 +1130,17 @@ enum RemotePage {
       if (vv && vv.scale > 1.01) return;  // 두 손가락으로 확대해 보는 중
       if (scrollX || scrollY || (vv && vv.offsetTop > 0)) scrollTo(0, 0);
       if (!vv) return;
-      document.documentElement.style.setProperty('--vh', vv.height + 'px');
+      // 키보드가 닫힌 뒤 iPad 는 줄어든 높이를 늦게 되돌리거나 그대로 두기도 해서, 입력 중이 아니면 창 높이를 쓴다
+      const typing = document.activeElement && document.activeElement.matches('input, textarea');
+      document.documentElement.style.setProperty('--vh', (typing ? vv.height : Math.max(vv.height, innerHeight)) + 'px');
       document.documentElement.style.setProperty('--top', Math.max(0, vv.offsetTop) + 'px');
     }
     if (vv) { vv.addEventListener('resize', seat); vv.addEventListener('scroll', seat); }
     addEventListener('scroll', seat);
     addEventListener('orientationchange', () => setTimeout(seat, 300));
-    document.addEventListener('focusout', () => setTimeout(seat, 150));
+    // 키보드가 닫히는 동안 높이가 몇 번 바뀌므로 조금씩 늦춰 다시 맞춘다
+    document.addEventListener('focusout', () => { for (const ms of [150, 400, 900]) setTimeout(seat, ms); });
+    addEventListener('resize', seat);
     seat();
     // 스크롤할 것이 없는 곳(위쪽 막대·버튼 줄)을 끌면 페이지가 대신 밀린다
     document.addEventListener('touchmove', e => {
