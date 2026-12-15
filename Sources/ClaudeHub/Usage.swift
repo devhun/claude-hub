@@ -83,8 +83,9 @@ struct GitInfo: Equatable {
 
     /// git 저장소가 아니면 nil. `git status --porcelain=v2 --branch` 한 번으로 브랜치·앞뒤·변경 수를 얻는다
     static func read(dir: String) -> GitInfo? {
+        guard let git = AppleTools.git else { return nil }
         let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        p.executableURL = git
         p.arguments = ["-C", dir, "status", "--porcelain=v2", "--branch"]
         p.environment = ProcessInfo.processInfo.environment.merging(["GIT_OPTIONAL_LOCKS": "0"]) { $1 }
         let out = Pipe()

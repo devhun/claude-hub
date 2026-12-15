@@ -19,8 +19,9 @@ enum GitRun {
 
     /// 저장소 폴더에서 git 을 실행한다. 표준 오류는 따로 읽어 큰 출력에서도 멈추지 않게 한다
     static func run(_ dir: String, _ args: [String]) -> Result {
+        guard let git = AppleTools.git else { return Result(status: -1, data: Data(), error: "이 Mac 에 git 이 없어요") }
         let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        p.executableURL = git
         p.currentDirectoryURL = URL(fileURLWithPath: dir)
         p.arguments = ["-c", "core.quotepath=off", "-c", "color.ui=false", "-c", "core.pager=cat"] + args
         var env = ProcessInfo.processInfo.environment

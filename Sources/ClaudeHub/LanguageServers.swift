@@ -36,9 +36,7 @@ final class LanguageServers: ObservableObject {
     private static func installed(_ s: LanguageServer) -> URL? {
         let dir = folder(s), fm = FileManager.default
         switch s.install {
-        case .system(let name):
-            return ["/Library/Developer/CommandLineTools/usr/bin/", "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/"]
-                .map { URL(fileURLWithPath: $0 + name) }.first { fm.isExecutableFile(atPath: $0.path) }
+        case .system(let name): return AppleTools.find(name)
         case .npm(_, let bin): return existing(dir.appendingPathComponent("node_modules/" + bin))
         case .go(_, let bin): return existing(dir.appendingPathComponent(bin))
         case .download(_, let zip): return zip ? existing(dir) : existing(dir.appendingPathComponent(s.id))
@@ -58,9 +56,7 @@ final class LanguageServers: ObservableObject {
     func install(_ s: LanguageServer) {
         if case .installing = status[s.id] { return }
         if case .system = s.install {
-            // macOS 가 설치 창을 띄운다. 끝난 뒤 다시 확인한다
-            _ = try? Process.run(URL(fileURLWithPath: "/usr/bin/xcode-select"), arguments: ["--install"])
-            status[s.id] = .failed("macOS 설치 창에서 설치를 마친 뒤 다시 확인을 누르세요.")
+            AppleTools.shared.install()
             return
         }
         status[s.id] = .installing("준비 중…")
@@ -76,6 +72,17 @@ final class LanguageServers: ObservableObject {
                 status[s.id] = .failed((error as? InstallError)?.text ?? error.localizedDescription)
             }
         }
+    }
+
+    /// Apple 명령줄 도구 설치를 시작했거나 끝냈을 때 상태를 맞춘다
+    func toolsChanged() {
+        let tools = AppleTools.shared
+        for s in LanguageServer.all.filter(\.isSystem) {
+            refresh(s)
+            if tools.installing { status[s.id] = .installing(AppleTools.waiting) }
+            else if status[s.id] == .missing, let e = tools.error { status[s.id] = .failed(e) }
+        }
+        if !tools.installing { CodeViewer.shared.reattach() }
     }
 
     func recheck(_ s: LanguageServer) { refresh(s); CodeViewer.shared.reattach() }
@@ -249,6 +256,8 @@ final class LanguageServers: ObservableObject {
 
     /// 열어 본 파일에 맞는 서버를 켜고, 편집기에 알려 줄 정보를 돌려준다. 설치돼 있지 않으면 nil
     func attach(_ s: LanguageServer, language: String, path: String, top: String) -> [String: Any]? {
+        // 명령줄 도구는 앱 밖에서도 설치할 수 있다
+        if case .system = s.install, status[s.id] == .missing { refresh(s) }
         guard status[s.id] == .ready, let exe = Self.installed(s) else { current = nil; return nil }
         let dirs = ScriptProject.parents(of: path, upTo: top)
         let marked = dirs.filter { d in s.markers.contains { FileManager.default.fileExists(atPath: d + "/" + $0) } }
@@ -270,6 +279,8 @@ final class LanguageServers: ObservableObject {
             guard FileManager.default.isExecutableFile(atPath: Self.nodeProgram.path) else { status[s.id] = .failed("Node.js 를 찾지 못했어요. 다시 설치해 주세요."); return nil }
             command = Self.nodeProgram
             env = Self.nodeEnvironment(env)
+            // 명령줄 도구가 없는 Mac 의 /usr/bin/python3 등은 실행하면 설치 창만 뜬다. 서버가 찾지 않게 뺀다
+            if AppleTools.find("git") == nil { env["PATH"] = (env["PATH"] ?? "").split(separator: ":").filter { $0 != "/usr/bin" }.joined(separator: ":") }
             args.insert(exe.path, at: 0)
         case .download(_, true):
             // 함께 든 Java 로 실행
@@ -419,8 +430,8 @@ struct LanguageServerBar: View {
         case .ready: EmptyView()
         case .missing where servers.hidden.contains(server.id): EmptyView()
         case .missing:
-            bar("\(server.name) 함수 이동과 코드 힌트를 쓰려면 언어 서버가 필요해요.") {
-                Button(server.size.isEmpty ? "설치" : "설치 (\(server.size))") { servers.install(server) }.help(server.program)
+            bar("\(server.name) 함수 이동과 코드 힌트를 쓰려면 \(server.isSystem ? "Apple 명령줄 도구가" : "언어 서버가") 필요해요.") {
+                Button("설치 (\(server.size))") { servers.install(server) }.help(server.program)
                 Button { servers.hide(server) } label: { Image(systemName: "xmark") }.buttonStyle(.borderless)
                     .help("이 언어는 다시 안내하지 않기 (설정에서 설치할 수 있어요)").accessibilityLabel("안내 닫기")
             }
@@ -481,7 +492,7 @@ struct LanguageServerSettings: View {
         switch state {
         case .installing(let t), .failed(let t): return t
         case .ready: return s.program + (servers.running.contains(s.id) ? " · 실행 중" : "")
-        case .missing: return s.program + (s.size.isEmpty ? " · 명령줄 도구에 들어 있어요" : " · " + s.size)
+        case .missing: return s.program + " · " + (s.isSystem ? "Apple 명령줄 도구에 포함, " : "") + s.size
         }
     }
     private func color(_ state: LanguageServers.Status) -> SwiftUI.Color { if case .failed = state { return .orange } else { return .secondary } }

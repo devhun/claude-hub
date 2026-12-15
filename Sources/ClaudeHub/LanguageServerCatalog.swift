@@ -34,6 +34,8 @@ struct LanguageServer: Identifiable {
     var settings: (_ root: String) -> [String: Any] = { _ in [:] }
     var options: (_ root: String, _ data: URL) -> [String: Any] = { _, _ in [:] }
 
+    var isSystem: Bool { if case .system = install { return true } else { return false } }
+
     static let nodeVersion = "v26.15.0"
     static let node: [(url: String, sha256: String)] = [
         ("https://nodejs.org/dist/v26.15.0/node-v26.15.0-darwin-arm64.tar.gz", "6de622de10ad1bd66a25d6d5d9cef09aafc9b9985a79e83dfa0d52f0c93be406"),
@@ -43,11 +45,11 @@ struct LanguageServer: Identifiable {
     static func find(language: String) -> LanguageServer? { all.first { $0.languages[language] != nil } }
 
     static let all: [LanguageServer] = [
-        LanguageServer(id: "swift", name: "Swift", program: "SourceKit-LSP", size: "", languages: ["swift": "swift"],
+        LanguageServer(id: "swift", name: "Swift", program: "SourceKit-LSP", size: "약 3GB", languages: ["swift": "swift"],
                        markers: ["Package.swift", "compile_commands.json"], install: .system("sourcekit-lsp"),
                        // 빌드 결과를 프로젝트의 .build 와 섞지 않는다
                        arguments: { _, data in ["--scratch-path", data.path] }),
-        LanguageServer(id: "clangd", name: "C · C++ · Objective-C", program: "clangd", size: "",
+        LanguageServer(id: "clangd", name: "C · C++ · Objective-C", program: "clangd", size: "약 3GB",
                        languages: ["c": "c", "cpp": "cpp", "objective-c": "objective-c"],
                        markers: ["compile_commands.json", "compile_flags.txt", ".clangd", "CMakeLists.txt"], install: .system("clangd")),
         // 라이선스가 재배포를 막아 앱에 넣을 수 없다. 사용자가 npm 에서 직접 받는다
