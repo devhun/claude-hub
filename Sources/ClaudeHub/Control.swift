@@ -204,6 +204,12 @@ enum Control {
             CodeViewer.shared.web.evaluateJavaScript(info["code"] ?? "") { r, e in
                 self.report("js \(r.map { "\($0)" } ?? "-") \(e.map { "\(($0 as NSError).userInfo)" } ?? "")")
             }
+        case "mdjs":
+            // Markdown 보기 화면에서 자바스크립트를 실행한다 (code=…)
+            guard let web = MarkdownWebView.current else { report("mdjs 화면 없음"); break }
+            web.evaluateJavaScript(info["code"] ?? "") { r, e in
+                self.report("mdjs \(r.map { "\($0)" } ?? "-") \(e.map { "\(($0 as NSError).userInfo)" } ?? "")")
+            }
         case "branch":
             // 상태 막대 브랜치 누르기 (id=탭 id, dir=작업 폴더, 없으면 세션을 연 폴더)
             if let t = model.tabs.first(where: { $0.id == info["id"] }) {

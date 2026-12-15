@@ -87,6 +87,15 @@ struct SessionFilePane: View {
             if !files.tabs.isEmpty { FileTabBar(files: files, relative: relative); Divider() }
             current
         }
+        .overlay(alignment: .bottom) {
+            if let n = files.notice {
+                Text(n).font(.callout).padding(.horizontal, 12).padding(.vertical, 6)
+                    .background(.regularMaterial, in: Capsule())
+                    .padding(.bottom, 16)
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.15), value: files.notice)
     }
 
     @ViewBuilder private var current: some View {
@@ -105,7 +114,9 @@ struct SessionFilePane: View {
         switch content {
         case .code(let s): code(path, s)
         case .markdown(let s):
-            if files.mode == .source { code(path, s) } else { MarkdownFileView(text: s, path: path).id(path) }
+            if files.mode == .source { code(path, s) }
+            else if MarkdownWebView.available { MarkdownWebView(text: s, path: path, files: files) }
+            else { MarkdownFileView(text: s, path: path).id(path) }
         case .image(let img, let s):
             if files.mode == .source, let s { code(path, s) } else { ImageFileView(image: img) }
         case .binary: EmptyView()

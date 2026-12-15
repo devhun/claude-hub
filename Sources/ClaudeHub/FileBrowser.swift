@@ -54,6 +54,8 @@ final class FileBrowser: ObservableObject {
     /// 다 읽은 파일과 그 내용 (다른 파일을 고른 직후에는 잠깐 앞의 파일이다)
     @Published private(set) var shown: (path: String, content: FileContent, stamp: Stamp)?
     @Published private(set) var error: String?
+    /// 잠깐 띄우는 안내 (없는 파일로 가는 링크 등)
+    @Published private(set) var notice: String?
     @Published var mode = FileMode.view { didSet { if let p = shown?.path { modes[p] = mode } } }
     /// 파일마다 고른 보기 방식 (탭을 오가도 지킨다)
     private var modes: [String: FileMode] = [:]
@@ -74,6 +76,8 @@ final class FileBrowser: ObservableObject {
     private var projectTask: Task<Void, Never>?
     private var loading: Task<Void, Never>?
     private var watcher: FolderWatcher?
+    /// Markdown 링크로 열 때 옮겨 갈 제목 (파일 경로 → #이름). 보기가 한 번 꺼내 쓴다
+    private var anchors: [String: String] = [:]
 
     struct Stamp: Equatable { let modified: Date?; let size: Int }
 
@@ -226,6 +230,34 @@ final class FileBrowser: ObservableObject {
         reveal(path)
         load(path, again: false)
         updateProject(path)
+    }
+
+    /// Markdown 안의 상대 경로 링크: 파일은 고정 탭으로 열고(#제목이 있으면 그리로), 폴더는 트리에서 펼친다
+    func openLink(_ path: String, anchor: String) {
+        var dir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: path, isDirectory: &dir) else {
+            let text = "링크한 파일이 없어요: " + relativeToRoot(path)
+            notice = text
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                if self?.notice == text { self?.notice = nil }
+            }
+            return
+        }
+        if dir.boolValue {
+            reveal(path + "/")
+            if path != root, !expanded.contains(path) { expanded.insert(path); read(path) }
+            focused = path
+            return
+        }
+        if !anchor.isEmpty { anchors[path] = anchor }
+        select(path, pin: true)
+    }
+
+    func takeAnchor(for path: String) -> String? { anchors.removeValue(forKey: path) }
+
+    private func relativeToRoot(_ path: String) -> String {
+        path.hasPrefix(root + "/") ? String(path.dropFirst(root.count + 1)) : path
     }
 
     /// 트리에서 파일이 보이게 위 폴더들을 펼친다

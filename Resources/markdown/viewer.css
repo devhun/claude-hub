@@ -1,0 +1,12 @@
+/* GitHub 의 README 처럼 가운데 980px 폭에 둔다 */
+html, body { margin: 0; min-height: 100%; }
+body.markdown-body { padding: 0; }
+#doc { box-sizing: border-box; max-width: 980px; margin: 0 auto; padding: 32px 45px 64px; }
+@media (max-width: 767px) { #doc { padding: 16px; } }
+/* 그림이 화면보다 넓으면 줄인다 (width 를 준 그림은 그 크기를 지킨다) */
+.markdown-body img { max-width: 100%; box-sizing: content-box; }
+/* 받지 못한 그림은 깨진 아이콘 대신 설명 글자를 작게 */
+.markdown-body img.broken { display: inline-block; min-width: 16px; min-height: 16px; font-size: 12px; color: var(--fgColor-muted, #8b949e); }
+/* 이동한 제목을 잠깐 표시 */
+.markdown-body .flash { animation: flash 1.2s ease-out; }
+@keyframes flash { from { background: rgba(56, 139, 253, .25); } to { background: transparent; } }

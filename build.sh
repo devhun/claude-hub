@@ -62,6 +62,8 @@ cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 cp Resources/dmg-background.tiff "$APP/Contents/Resources/dmg-background.tiff"
 # 파일 탭의 코드 보기 (Monaco. 버전 올리기: Scripts/update-monaco.sh)
 cp -R Resources/editor "$APP/Contents/Resources/editor"
+# 파일 탭의 Markdown 보기 (markdown-it·GitHub CSS. 버전 올리기: Scripts/update-markdown.sh)
+cp -R Resources/markdown "$APP/Contents/Resources/markdown"
 codesign --force --sign - --identifier kr.huns.claudehub "$APP"
 lipo -info "$APP/Contents/MacOS/ClaudeHub"
 echo "빌드 완료: $APP ($(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist"))"
