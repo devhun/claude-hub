@@ -46,6 +46,10 @@ enum Control {
         case "select":
             model.selectedId = info["id"].flatMap { $0.isEmpty ? nil : $0 }
             report("select \(model.selectedId ?? "nil")")
+        case "appearance":
+            // 화면 모드 (mode=system|light|dark). 시험 실행에서는 저장하지 않는다
+            if let m = info["mode"].flatMap(AppAppearance.init) { AppAppearance.current = m }
+            report("appearance \(AppAppearance.current.rawValue)")
         case "settings":
             NSApp.activate(ignoringOtherApps: true)
             // 앱 메뉴의 "설정…"(⌘,) 항목을 눌러 연다

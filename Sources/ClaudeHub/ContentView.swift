@@ -1212,6 +1212,7 @@ struct SettingsView: View {
     var body: some View {
         Form {
             ProfileSettingsSection()
+            Section("화면") { AppearanceSetting() }
             Section {
                 Toggle("작업 완료 알림", isOn: $model.notifyDone)
                 Toggle("입력 필요 알림", isOn: $model.notifyWaiting)

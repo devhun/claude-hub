@@ -288,6 +288,7 @@ final class RemoteHub: ObservableObject {
         case ("GET", "/"): return .respond(page("text/html; charset=utf-8", RemotePage.html.replacingOccurrences(of: "%BASE%", with: base(r))))
         case ("GET", "/app.js"): return .respond(page("text/javascript; charset=utf-8", RemotePage.js))
         case ("GET", "/app.css"): return .respond(page("text/css; charset=utf-8", RemotePage.css))
+        case ("GET", "/theme.js"): return .respond(page("text/javascript; charset=utf-8", RemotePage.themeJS))
         case ("GET", "/manifest.webmanifest"): return .respond(page("application/manifest+json", RemotePage.manifest.replacingOccurrences(of: "%BASE%", with: base(r))))
         case ("GET", "/api/probe"):
             // 주소 확인용. 켤 때마다 바뀌는 무작위 값만 돌려준다

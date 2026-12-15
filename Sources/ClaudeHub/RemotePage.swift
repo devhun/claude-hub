@@ -12,6 +12,7 @@ enum RemotePage {
     <title>Claude Hub</title>
     <link rel="manifest" href="%BASE%/manifest.webmanifest">
     <link rel="stylesheet" href="%BASE%/app.css">
+    <script src="%BASE%/theme.js"></script>
     </head>
     <body>
     <main id="pair" hidden>
@@ -24,7 +25,7 @@ enum RemotePage {
     </main>
     <div id="app" hidden>
       <nav id="side">
-        <header><b>Claude Hub</b><span id="conn"></span></header>
+        <header><b>Claude Hub</b><span id="conn"></span><button id="theme" aria-label="화면 모드"></button></header>
         <div id="chips"></div>
         <div id="top"></div>
         <input id="find" type="search" placeholder="세션 찾기" aria-label="세션 찾기">
@@ -90,18 +91,27 @@ enum RemotePage {
     </html>
     """#
 
+    /// 고른 화면 모드(시스템·라이트·다크)를 페이지를 그리기 전에 적용한다
+    static let themeJS = #"""
+    try { const t = localStorage.getItem('theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch {}
+    """#
+
     static let css = #"""
-    :root { color-scheme: dark; --bg:#1c1c1f; --side:#252528; --line:#3a3a3e; --text:#e6e6e8; --dim:#98989f; --blue:#0a84ff; }
+    :root { color-scheme: dark; --bg:#1c1c1f; --side:#252528; --line:#3a3a3e; --text:#e6e6e8; --dim:#98989f; --blue:#0a84ff;
+      --btn:#36363a; --sel:#46464b; --on:#1f4f86; --seg:#2c2c30; --segon:#55555b; --menu:#3a3a3e; --box:#2a2a2e; --toast:#48484d; --track:rgba(255,255,255,.14); --link:#5aa9ff; }
+    /* 라이트: 기기 설정이 라이트이거나 직접 고른 경우. 터미널·대화·변경 내용은 Claude 출력 색에 맞춰 늘 어둡게 둔다 */
+    :root[data-theme=light] { color-scheme:light; --bg:#ffffff; --side:#f2f2f5; --line:#d9d9de; --text:#1c1c1e; --dim:#6e6e73; --btn:#e6e6eb; --sel:#dcdce1; --on:#cfe3ff; --seg:#e6e6eb; --segon:#ffffff; --menu:#ffffff; --box:#f2f2f5; --toast:#e6e6eb; --track:rgba(0,0,0,.1); --link:#0066d6; }
+    @media (prefers-color-scheme: light) { :root:not([data-theme=dark]) { color-scheme:light; --bg:#ffffff; --side:#f2f2f5; --line:#d9d9de; --text:#1c1c1e; --dim:#6e6e73; --btn:#e6e6eb; --sel:#dcdce1; --on:#cfe3ff; --seg:#e6e6eb; --segon:#ffffff; --menu:#ffffff; --box:#f2f2f5; --toast:#e6e6eb; --track:rgba(0,0,0,.1); --link:#0066d6; } }
     * { box-sizing: border-box; }
     [hidden] { display: none !important; }
     html, body { margin:0; height:100%; background:var(--bg); color:var(--text); font:15px/1.4 -apple-system, system-ui, sans-serif; overflow:hidden; overscroll-behavior:none; }
     /* iPad·iPhone 은 overflow:hidden 이어도 페이지를 밀어 올릴 수 있어 고정해 둔다 */
     body { position:fixed; inset:0; width:100%; }
-    button, input, textarea { font:inherit; color:inherit; background:#36363a; border:0; border-radius:8px; padding:8px 12px; }
+    button, input, textarea { font:inherit; color:inherit; background:var(--btn); border:0; border-radius:8px; padding:8px 12px; }
     button { cursor:pointer; touch-action:manipulation; }
     button:active { opacity:.6; }
     button.primary { background:var(--blue); color:#fff; }
-    button.on { background:#1f4f86; }
+    button.on { background:var(--on); }
     :focus-visible { outline:2px solid var(--blue); outline-offset:-2px; }
     #pair { max-width:360px; margin:15vh auto 0; padding:24px; display:flex; flex-direction:column; gap:14px; text-align:center; }
     #pair h1 { margin:0; } #pair p { margin:0; color:var(--dim); }
@@ -110,7 +120,8 @@ enum RemotePage {
     #app { display:grid; grid-template-columns:300px 1fr; position:relative; top:var(--top, 0px); height:var(--vh, 100dvh); padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
     #side { background:var(--side); display:flex; flex-direction:column; min-height:0; border-right:1px solid var(--line); }
     #side header { display:flex; justify-content:space-between; align-items:center; padding:12px 14px 6px; }
-    #conn { font-size:12px; color:var(--dim); }
+    #conn { font-size:12px; color:var(--dim); flex:1; text-align:right; margin-right:8px; }
+    #theme { padding:3px 9px; font-size:12px; }
     #find { margin:6px 12px; }
     #lists { overflow-y:auto; flex:1; padding:0 8px 16px; }
     #lists h2 { font-size:12px; color:var(--dim); margin:14px 6px 4px; font-weight:600; display:flex; justify-content:space-between; }
@@ -122,7 +133,7 @@ enum RemotePage {
     .acct { font-size:12px; color:var(--dim); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
     .acct.out { color:#ff9f0a; }
     .usage { display:grid; grid-template-columns:34px 1fr auto 62px; gap:2px 6px; align-items:center; font-size:11px; margin:4px 0 6px; }
-    .usage .bar { height:5px; border-radius:3px; background:rgba(255,255,255,.14); overflow:hidden; }
+    .usage .bar { height:5px; border-radius:3px; background:var(--track); overflow:hidden; }
     .usage .bar i { display:block; height:100%; border-radius:3px; background:var(--blue); }
     .usage .bar i.mid { background:#ff9f0a; } .usage .bar i.high { background:#ff453a; }
     .usage .pct { text-align:right; font-variant-numeric:tabular-nums; } .usage .when { text-align:right; color:var(--dim); }
@@ -138,7 +149,7 @@ enum RemotePage {
     .ic .doc, .fi .doc { width:14px; height:14px; vertical-align:-2px; }
     .ind1 { padding-left:24px !important; } .ind2 { padding-left:40px !important; }
     .row { display:grid; grid-template-columns:10px 1fr auto; gap:2px 8px; align-items:center; width:100%; text-align:left; background:none; padding:7px 8px; border-radius:8px; }
-    .row.sel { background:#46464b; }
+    .row.sel { background:var(--sel); }
     .row b { font-weight:500; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
     .row small { color:var(--dim); font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
     .row .sub { grid-column:2 / 4; }
@@ -157,7 +168,7 @@ enum RemotePage {
     .ic { color:var(--dim); font-size:12px; text-align:center; }
     .group { display:grid; grid-template-columns:16px 1fr auto; gap:4px; width:100%; background:none; padding:6px 6px; text-align:left; color:var(--dim); }
     .hist { display:grid; grid-template-columns:18px 1fr auto; gap:6px; align-items:center; width:100%; background:none; padding:7px 8px; text-align:left; border-radius:8px; }
-    .hist.sel { background:#46464b; }
+    .hist.sel { background:var(--sel); }
     .hist small { color:var(--dim); font-size:12px; }
     .empty { color:var(--dim); font-size:12px; padding:6px 10px; }
     #work { display:none; flex-direction:column; min-width:0; min-height:0; }
@@ -166,7 +177,7 @@ enum RemotePage {
     #work header { display:flex; gap:6px; align-items:center; padding:6px 10px; border-bottom:1px solid var(--line); }
     #work header button { padding:6px 10px; font-size:13px; white-space:nowrap; }
     #title { flex:1; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-    #term { flex:1; overflow:auto; padding:8px; overscroll-behavior:contain; -webkit-overflow-scrolling:touch; }
+    #term { flex:1; overflow:auto; padding:8px; background:#1c1c1f; color:#e6e6e8; color-scheme:dark; overscroll-behavior:contain; -webkit-overflow-scrolling:touch; }
     #lists, #blist, .conv, #grepos, #gbody { overscroll-behavior:contain; }
     #chips, #keys, #stat-items { touch-action:pan-x pinch-zoom; }
     #term.alt { touch-action:pan-x pinch-zoom; }  /* 세로로 끄는 것은 직접 처리한다 */
@@ -184,7 +195,7 @@ enum RemotePage {
     #screen .g-u::before { clip-path:polygon(50% 0, 100% 100%, 0 100%); } #screen .g-d::before { clip-path:polygon(0 0, 100% 0, 50% 100%); }
     #screen .cur { position:relative; }
     #cursor { position:absolute; top:0; width:1ch; height:1.25em; background:#e6e6e8; opacity:.45; pointer-events:none; }
-    #ended { display:flex; gap:12px; align-items:center; justify-content:space-between; padding:10px 14px; background:#36363a; }
+    #ended { display:flex; gap:12px; align-items:center; justify-content:space-between; padding:10px 14px; background:var(--btn); }
     #keys { display:flex; gap:6px; overflow-x:auto; padding:6px 10px; border-top:1px solid var(--line); scrollbar-width:none; }
     #keys button { padding:7px 12px; font-size:14px; flex:none; min-width:42px; }
     #form { display:flex; gap:8px; padding:2px 10px 10px; align-items:flex-end; }
@@ -198,7 +209,7 @@ enum RemotePage {
     #bsort { padding:4px 10px; font-size:12px; }
     #blist { overflow-y:auto; flex:1; padding:4px 6px 16px; }
     .prow { display:grid; grid-template-columns:auto 1fr auto; gap:1px 8px; align-items:center; width:100%; background:none; text-align:left; padding:6px 8px; border-radius:6px; }
-    .prow.sel { background:#0a5fcc; } .prow.sel small { color:#d7e6ff; }
+    .prow.sel { background:#0a5fcc; color:#fff; } .prow.sel small { color:#d7e6ff; }
     .prow b { font-weight:400; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
     .prow small { color:var(--dim); font-size:12px; white-space:nowrap; }
     .prow .sub { grid-column:2 / 4; overflow:hidden; text-overflow:ellipsis; }
@@ -208,7 +219,7 @@ enum RemotePage {
     .frow small { color:#6e6e73; font-size:11px; }
     #conv-pane { display:flex; flex-direction:column; min-width:0; min-height:0; }
     #conv-head { display:none; }
-    .conv { flex:1; overflow:auto; padding:16px; background:#1e1e1e; font:13px/1.45 "SF Mono", Menlo, "Roboto Mono", ui-monospace, monospace; color:#e6e6e6; }
+    .conv { flex:1; overflow:auto; padding:16px; background:#1e1e1e; color-scheme:dark; font:13px/1.45 "SF Mono", Menlo, "Roboto Mono", ui-monospace, monospace; color:#e6e6e6; }
     .conv .msg { margin:0 0 12px; }
     .conv .u { background:rgba(255,255,255,.08); padding:4px 8px; white-space:pre-wrap; word-break:break-word; }
     .conv .u::before { content:'> '; color:#8c8c8c; }
@@ -250,14 +261,14 @@ enum RemotePage {
     .conv .omit { color:#8c8c8c; text-align:center; margin-bottom:14px; }
     .conv .note { color:var(--dim); text-align:center; margin-top:30vh; font-family:-apple-system, system-ui, sans-serif; }
     /* 열린 세션: 터미널 / 대화 / Git */
-    .seg { display:flex; gap:2px; background:#2c2c30; border-radius:8px; padding:2px; }
+    .seg { display:flex; gap:2px; background:var(--seg); border-radius:8px; padding:2px; }
     .seg button { background:none; padding:4px 14px; font-size:13px; border-radius:6px; }
-    .seg button.on { background:#55555b; }
+    .seg button.on { background:var(--segon); }
     #panes { margin:6px auto; flex:none; }
     #wconv-wrap { flex:1; display:flex; flex-direction:column; min-height:0; }
     #wconv { flex:1; }
     /* 상태 막대: 항목은 좁으면 옆으로 밀어 보고, 아티팩트 메뉴는 잘리지 않게 따로 둔다 */
-    #stat { display:flex; align-items:center; gap:12px; padding:0 12px; min-height:32px; border-top:1px solid var(--line); background:#252528; font-size:13px; flex:none; }
+    #stat { display:flex; align-items:center; gap:12px; padding:0 12px; min-height:32px; border-top:1px solid var(--line); background:var(--side); font-size:13px; flex:none; }
     #stat[hidden] { display:none; }
     #stat-items { flex:1; min-width:0; display:flex; align-items:center; gap:16px; overflow-x:auto; white-space:nowrap; scrollbar-width:none; font-variant-numeric:tabular-nums; }
     #stat-items::-webkit-scrollbar { display:none; }
@@ -265,14 +276,14 @@ enum RemotePage {
     #stat-items button { background:none; padding:4px 0; font-size:13px; }
     #stat-items .ch { color:#ff9f0a; } #stat-items .add { color:#30d158; } #stat-items .del { color:#ff453a; }
     #stat-items .ctx { display:inline-flex; align-items:center; gap:6px; }
-    #stat-items .cbar { width:60px; height:6px; border-radius:3px; background:#4a4a4f; overflow:hidden; }
+    #stat-items .cbar { width:60px; height:6px; border-radius:3px; background:var(--track); overflow:hidden; }
     #stat-items .cbar i { display:block; height:100%; background:#0a84ff; }
     #stat-items .cbar i.mid { background:#ff9f0a; } #stat-items .cbar i.hi { background:#ff453a; }
     #stat-arts { flex:none; }
     /* 아티팩트 N ▾ */
     details.arts { position:relative; } details.arts summary { cursor:pointer; color:var(--dim); list-style:none; white-space:nowrap; }
     details.arts summary::-webkit-details-marker { display:none; }
-    details.arts .menu { position:absolute; z-index:5; background:#3a3a3e; border-radius:8px; padding:6px; min-width:240px; max-width:80vw; box-shadow:0 6px 20px rgba(0,0,0,.4); }
+    details.arts .menu { position:absolute; z-index:5; background:var(--menu); border:1px solid var(--line); border-radius:8px; padding:6px; min-width:240px; max-width:80vw; box-shadow:0 6px 20px rgba(0,0,0,.4); }
     details.arts .menu { bottom:26px; right:0; max-height:50vh; overflow-y:auto; }
     details.arts a { display:block; padding:6px 8px; color:var(--text); text-decoration:none; border-radius:5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
     details.arts a small { color:var(--dim); margin-left:6px; }
@@ -312,10 +323,10 @@ enum RemotePage {
     .ref { display:inline-block; font-size:11px; padding:0 6px; border-radius:8px; background:#2f4f7a; color:#cfe3ff; margin-right:4px; }
     .ref.head { background:#2f6b3c; color:#d9f7df; } .ref.tag { background:#6b5a2f; color:#fbefcf; }
     .hash { font:12px ui-monospace, monospace; color:var(--dim); }
-    .gback2 { background:none; color:#5aa9ff; padding:4px 2px; margin:4px 0; }
-    .gmsg { white-space:pre-wrap; background:#2a2a2e; border-radius:8px; padding:10px; margin:6px 0; font:13px ui-monospace, monospace; }
+    .gback2 { background:none; color:var(--link); padding:4px 2px; margin:4px 0; }
+    .gmsg { white-space:pre-wrap; background:var(--box); border-radius:8px; padding:10px; margin:6px 0; font:13px ui-monospace, monospace; }
     .gempty { color:var(--dim); padding:20px; text-align:center; }
-    .dtab { font:12px/1.4 "SF Mono", Menlo, ui-monospace, monospace; border-collapse:collapse; min-width:100%; }
+    .dtab { font:12px/1.4 "SF Mono", Menlo, ui-monospace, monospace; border-collapse:collapse; min-width:100%; background:#1e1e1e; color:#e6e6e6; }
     .dtab td { white-space:pre; padding:0 6px; vertical-align:top; }
     .dtab td.n { color:#7c7c82; text-align:right; user-select:none; }
     .dtab tr.add { background:rgb(33,92,41); } .dtab tr.del { background:rgb(115,31,31); }
@@ -326,7 +337,7 @@ enum RemotePage {
     #conv-bar #conv-arts { overflow:visible; flex:none; }  /* 메뉴가 잘리지 않게 */
     #conv-resume { flex:none; }
     .single #blist-pane { display:none; } .single #browse { grid-template-columns:1fr; }
-    #toast { position:fixed; left:50%; bottom:130px; transform:translateX(-50%); background:#48484d; padding:10px 16px; border-radius:10px; max-width:90vw; }
+    #toast { position:fixed; left:50%; bottom:130px; transform:translateX(-50%); background:var(--toast); padding:10px 16px; border-radius:10px; max-width:90vw; }
     .offscreen { position:fixed; left:-9999px; top:0; font-size:16px; }
     .back { display:none; }
     @media (max-width:760px) {
@@ -987,6 +998,24 @@ enum RemotePage {
     $('grefresh').onclick = () => { if (git && git.sel) { gsend({ op: 'repo' }); const x = git.detail; if (x && x.kind === 'diff') gsend({ op: 'diff', file: x.file, a: x.a, hash: x.hash }); } };
     $('grescan').onclick = () => { if (git) { git.rows = null; drawGit(); send({ t: 'git', id: git.id, op: 'scan' }); } };
     $('gback').onclick = () => { git.pick = true; drawGit(); };
+
+    // ── 화면 모드: 시스템(기기 설정) · 라이트 · 다크. 고른 것은 이 기기에만 저장한다
+    const THEMES = [['system', '시스템'], ['light', '라이트'], ['dark', '다크']];
+    const dark = matchMedia('(prefers-color-scheme: dark)');
+    function applyTheme() {
+      const t = localStorage.getItem('theme') || 'system', root = document.documentElement;
+      if (t === 'system') delete root.dataset.theme; else root.dataset.theme = t;
+      const isDark = t === 'dark' || (t === 'system' && dark.matches);
+      document.querySelector('meta[name=theme-color]').content = isDark ? '#1c1c1f' : '#f2f2f5';
+      const name = THEMES.find(x => x[0] === t)[1]; $('theme').textContent = name; $('theme').title = '화면 모드: ' + name + ' (누르면 바뀌어요)';
+    }
+    $('theme').onclick = () => {
+      const t = localStorage.getItem('theme') || 'system', next = THEMES[(THEMES.findIndex(x => x[0] === t) + 1) % THEMES.length][0];
+      if (next === 'system') localStorage.removeItem('theme'); else localStorage.setItem('theme', next);
+      applyTheme(); toast('화면 모드: ' + THEMES.find(x => x[0] === next)[1]);
+    };
+    dark.addEventListener('change', applyTheme);
+    applyTheme();
 
     // ── 터미널
     // Claude 가 쓰는 기호 중 안드로이드·iPad 글꼴에 없거나 이모지로 그려지는 것은 직접 그린다
