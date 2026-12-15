@@ -25,7 +25,7 @@ enum RemotePage {
     </main>
     <div id="app" hidden>
       <nav id="side">
-        <header><b>Claude Hub</b><span id="conn"></span><button id="theme" aria-label="화면 모드"></button></header>
+        <header><button class="sidet" aria-label="사이드 메뉴 접기·펴기" title="사이드 메뉴 접기·펴기 (⌃⌘S)"></button><b>Claude Hub</b><span id="conn"></span><button id="theme" aria-label="화면 모드"></button></header>
         <div id="chips"></div>
         <div id="top"></div>
         <input id="find" type="search" placeholder="세션 찾기" aria-label="세션 찾기">
@@ -34,6 +34,7 @@ enum RemotePage {
       <section id="work">
         <header>
           <button id="back" class="back" aria-label="목록">‹</button>
+          <button class="sidet" aria-label="사이드 메뉴 접기·펴기" title="사이드 메뉴 접기·펴기 (⌃⌘S)"></button>
           <div id="title"></div>
           <button id="fit" title="터미널 크기를 이 화면에 맞춰요. Mac 화면도 같이 바뀌어요.">여기에 맞추기</button>
           <button id="smaller" aria-label="글자 작게">A−</button>
@@ -69,13 +70,14 @@ enum RemotePage {
         <div id="blist-pane">
           <header>
             <button class="back" aria-label="목록">‹</button>
+            <button class="sidet" aria-label="사이드 메뉴 접기·펴기" title="사이드 메뉴 접기·펴기 (⌃⌘S)"></button>
             <b id="btitle"></b><small id="bcount"></small>
             <button id="bsort" hidden></button>
           </header>
           <div id="blist"></div>
         </div>
         <div id="conv-pane">
-          <header id="conv-head"><button id="conv-back" aria-label="목록">‹</button><b id="conv-title"></b></header>
+          <header id="conv-head"><button id="conv-back" aria-label="목록">‹</button><button class="sidet" aria-label="사이드 메뉴 접기·펴기" title="사이드 메뉴 접기·펴기 (⌃⌘S)"></button><b id="conv-title"></b></header>
           <div id="conv" class="conv"></div>
           <footer id="conv-bar">
             <span id="conv-cwd"></span><span id="conv-at"></span><code id="conv-id"></code><span id="conv-arts"></span>
@@ -340,6 +342,17 @@ enum RemotePage {
     #toast { position:fixed; left:50%; bottom:130px; transform:translateX(-50%); background:var(--toast); padding:10px 16px; border-radius:10px; max-width:90vw; }
     .offscreen { position:fixed; left:-9999px; top:0; font-size:16px; }
     .back { display:none; }
+    /* 사이드 메뉴 접기 (넓은 화면만. 좁은 화면은 목록과 세션을 한 화면씩 보여 준다) */
+    .sidet { display:none; align-items:center; padding:4px 7px; background:none; color:var(--dim); flex:none; }
+    .sidet .doc { width:18px; height:18px; }
+    @media (min-width:761px) {
+      #side header .sidet { display:inline-flex; margin-right:6px; }
+      #side header { justify-content:flex-start; }
+      .side-off.open #app { grid-template-columns:1fr; }
+      .side-off.open #side { display:none; }
+      .side-off #work .sidet, .side-off #blist-pane .sidet, .side-off #conv-head .sidet { display:inline-flex; }
+      .side-off.single #conv-head { display:flex; } .side-off.single #conv-back { display:none; }
+    }
     @media (max-width:760px) {
       #app { grid-template-columns:1fr; } #none { display:none; }
       .back, #back { display:block; font-size:18px !important; padding:4px 10px !important; }
@@ -375,6 +388,7 @@ enum RemotePage {
       clock: ['M2.6 5.2a6.2 6.2 0 1 1-.7 3.6', 'M2.2 2.2v3.2h3.2', 'M8 4.8V8l2.3 1.6'],
       tray: ['M1.8 9.2 3.6 3h8.8l1.8 6.2v3.6H1.8z', 'M1.8 9.2h3.6c.2 1.3 1.2 2 2.6 2s2.4-.7 2.6-2h3.6', 'M5 5.2h6M4.5 7.2h7'],
       chat: ['M2 3h12v8.2H7.4L4.4 14v-2.8H2z'],
+      sidebar: ['M1.5 2.5h13v11h-13z', 'M6 2.5v11', 'M2.8 5h1.8M2.8 7h1.8'],
       folder: ['M1.6 3.4h4.6l1.4 1.8h6.8v7.6H1.6z'],
       branch: ['M4.5 5.4v5.2', 'M4.5 2.2a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 1 0 0-3.2zM4.5 10.6a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 1 0 0-3.2zM11.5 2.2a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 1 0 0-3.2z', 'M11.5 5.4c0 3-3 2.6-7 5'],
     };
@@ -389,6 +403,17 @@ enum RemotePage {
     const docIcon = title => icon('doc', title);
     const icons = (cls, name) => { const w = icon(name); w.className = cls; return w; };
     const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+    // ── 사이드 메뉴 접기·펴기 (넓은 화면. 세션이나 목록을 연 동안만 접힌다). 이 기기에 기억한다
+    function setSide(off) {
+      document.body.classList.toggle('side-off', off);
+      if (off) localStorage.setItem('sideOff', '1'); else localStorage.removeItem('sideOff');
+      // 터미널 폭이 바뀌었으니 글자 크기와 맞춘 크기를 다시 정한다
+      setTimeout(() => { scale(); if (own) sendFit(false); }, 60);
+    }
+    document.querySelectorAll('.sidet').forEach(b => { b.append(icons('pic', 'sidebar')); b.onclick = () => setSide(!document.body.classList.contains('side-off')); });
+    if (localStorage.getItem('sideOff') === '1') document.body.classList.add('side-off');
+    // iPad 의 사이드바 단축키와 같은 ⌃⌘S
+    document.addEventListener('keydown', e => { if (e.ctrlKey && e.metaKey && e.code === 'KeyS') { e.preventDefault(); setSide(!document.body.classList.contains('side-off')); } });
     let ws = null, tabs = [], view = null, opening = null, retry = 0, own = false, zoom = 1;
     // 사이드바 (앱과 같은 내용): 프로필·사용량·열린 세션·다른 터미널 세션·최근/전체 세션 개수
     let side = { profiles: [], tabs: [], ext: [], loaded: false, remaining: false, recentDays: 7 };
