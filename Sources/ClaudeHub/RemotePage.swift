@@ -1037,6 +1037,9 @@ enum RemotePage {
       const box = $('term'), screen = $('screen'), bottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
       if (m.reset) { lines = new Map(); screen.replaceChildren(); }
       const resized = !meta || meta.cols !== m.cols; meta = m;
+      // Mac 터미널의 기본 색 (Mac 화면 모드를 따른다)
+      if (m.bg) { box.style.background = m.bg; box.style.colorScheme = isLight(m.bg) ? 'light' : 'dark'; }
+      if (m.fg) { box.style.color = m.fg; cursor.style.background = m.fg; }
       if (resized) scale();
       box.classList.toggle('alt', !!m.alt);
       for (const [n, runs] of m.lines) {
@@ -1057,6 +1060,7 @@ enum RemotePage {
       if (at) { at.classList.add('cur'); cursor.style.left = m.cur[1] + 'ch'; at.append(cursor); }
       if (bottom || m.reset) box.scrollTop = box.scrollHeight;
     }
+    function isLight(hex) { const n = parseInt(hex.slice(1), 16); return ((n >> 16) * 299 + ((n >> 8) & 255) * 587 + (n & 255) * 114) / 1000 > 140; }
     function applyFont() { localStorage.setItem('font', font); scale(); if (own) sendFit(false); }
     function charWidth() {
       const p = el('span', '', '0'.repeat(100)); p.style.cssText = `position:absolute;visibility:hidden;font-size:${font}px`; $('screen').append(p);

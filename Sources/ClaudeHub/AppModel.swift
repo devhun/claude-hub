@@ -78,13 +78,23 @@ final class SessionTab: ObservableObject, Identifiable {
 enum Theme {
     static let background = NSColor(srgbRed: 0.11, green: 0.11, blue: 0.12, alpha: 1)
     static let foreground = NSColor(srgbRed: 0.90, green: 0.90, blue: 0.91, alpha: 1)
+    /// 라이트 모드의 Claude·셸 터미널 색
+    static let lightBackground = NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)
+    static let lightForeground = NSColor(srgbRed: 0.11, green: 0.11, blue: 0.12, alpha: 1)
+    /// 터미널 둘레 여백 색 (화면 모드를 따른다)
+    static let terminalBackground = NSColor(name: nil) { $0.isDark ? background : lightBackground }
 
     static func apply(_ t: LocalProcessTerminalView) {
         t.font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
         t.nativeBackgroundColor = background
         t.nativeForegroundColor = foreground
         t.optionAsMetaKey = false
+        (t as? HubTerminalView)?.followAppearance()
     }
+}
+
+extension NSAppearance {
+    var isDark: Bool { bestMatch(from: [.darkAqua, .aqua]) == .darkAqua }
 }
 
 final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelegate {

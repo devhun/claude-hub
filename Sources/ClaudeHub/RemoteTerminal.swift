@@ -14,6 +14,8 @@ final class RemoteTerminalFeed {
     private var rows = 0
     private var hadHistory = false
     private var cursor = (-1, -1)
+    /// 기본 글자·배경색 (화면 모드를 바꾸면 달라진다)
+    private var colors = ["", ""]
     /// 보낸 줄 (줄 번호 → 내용)
     private var sent: [Int: NSArray] = [:]
 
@@ -44,7 +46,9 @@ final class RemoteTerminalFeed {
             changed.append([row.absoluteRow, line])
         }
         let here = (s.cursorRow, s.cursorColumn)
-        guard reset || !changed.isEmpty || here != cursor || s.liveTopRow != top else { return nil }
+        let now = [s.foregroundColor, s.backgroundColor].map { $0.map(Self.hex) ?? "" }
+        guard reset || !changed.isEmpty || here != cursor || s.liveTopRow != top || now != colors else { return nil }
+        colors = now
         started = true
         alternate = alt
         top = s.liveTopRow
@@ -54,7 +58,7 @@ final class RemoteTerminalFeed {
         cursor = here
         sent = sent.filter { $0.key >= top }
         return ["t": "term", "alt": alt, "reset": reset, "top": top, "cols": cols, "rows": rows,
-                "cur": [here.0, here.1], "lines": changed]
+                "cur": [here.0, here.1], "lines": changed, "fg": now[0], "bg": now[1]]
     }
 
     /// 한 줄 = [[글, 글자색, 바탕색, 꾸밈, 칸 종류], …]. 칸 종류 0: 보통 글, 1: 한 칸 기호들, 2: 두 칸 글자들 (1·2 는 \u{1f} 로 나눔)
@@ -92,6 +96,8 @@ final class RemoteTerminalFeed {
         }
     }
 
+    private static func hex(_ p: SwiftTerm.Color) -> String { String(format: "#%02x%02x%02x", p.red >> 8, p.green >> 8, p.blue >> 8) }
+
     private static func style(_ a: Attribute, _ s: TerminalContentSnapshot) -> [Any] {
         func hex(_ c: Attribute.Color) -> String {
             switch c {
@@ -104,7 +110,7 @@ final class RemoteTerminalFeed {
             }
         }
         var fg = hex(a.fg), bg = hex(a.bg)
-        if a.style.contains(.inverse) { (fg, bg) = (bg.isEmpty ? "#1c1c1f" : bg, fg.isEmpty ? "#e6e6e8" : fg) }
+        if a.style.contains(.inverse) { (fg, bg) = (bg.isEmpty ? s.backgroundColor.map(Self.hex) ?? "#1c1c1f" : bg, fg.isEmpty ? s.foregroundColor.map(Self.hex) ?? "#e6e6e8" : fg) }
         var flags = 0
         if a.style.contains(.bold) { flags |= 1 }
         if a.style.contains(.underline) { flags |= 2 }

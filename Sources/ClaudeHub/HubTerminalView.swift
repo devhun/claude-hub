@@ -36,6 +36,33 @@ class HubTerminalView: LocalProcessTerminalView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) 미지원") }
 
+    // MARK: 화면 모드
+
+    private var appearanceWatch: NSKeyValueObservation?
+    private var shownDark: Bool?
+
+    /// 앱 화면 모드(라이트·다크)에 맞춰 배경·글자색을 바꾼다. 실행 중인 프로그램에도 알려
+    /// Claude 의 auto 테마처럼 터미널 배경을 보고 색을 고르는 프로그램이 바로 따라오게 한다
+    func followAppearance() {
+        applyAppearance()
+        guard appearanceWatch == nil else { return }
+        appearanceWatch = NSApp.observe(\.effectiveAppearance) { [weak self] _, _ in
+            DispatchQueue.main.async { self?.applyAppearance() }
+        }
+    }
+
+    private func applyAppearance() {
+        let dark = NSApp.effectiveAppearance.isDark
+        guard dark != shownDark else { return }
+        let first = shownDark == nil
+        shownDark = dark
+        nativeBackgroundColor = dark ? Theme.background : Theme.lightBackground
+        nativeForegroundColor = dark ? Theme.foreground : Theme.lightForeground
+        // 처음엔 알리지 않고 기록만 한다 (프로그램이 시작하며 직접 물어본다)
+        updateColorScheme(dark ? .dark : .light, notify: !first)
+        needsDisplay = true
+    }
+
     // MARK: 1. 조합 중 엔터·방향키
 
     override func interpretKeyEvents(_ events: [NSEvent]) {

@@ -7,7 +7,11 @@ import SwiftUI
 final class ShellSession: NSObject, ObservableObject, Identifiable, LocalProcessTerminalViewDelegate {
     let id = UUID().uuidString
     let number: Int
-    let terminal = ShellTerminalView(frame: NSRect(x: 0, y: 0, width: 900, height: 400))
+    let terminal: HubTerminalView = {
+        let t = HubTerminalView(frame: NSRect(x: 0, y: 0, width: 900, height: 400))
+        Theme.apply(t)
+        return t
+    }()
     @Published var title: String?
     var onExit: (() -> Void)?
 
@@ -81,34 +85,6 @@ final class ShellPanel: ObservableObject {
     }
 }
 
-/// 셸 터미널: Claude 와 달리 테마 문제가 없어 앱 화면 모드(라이트·다크)를 따른다
-final class ShellTerminalView: HubTerminalView {
-    static let lightBackground = NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)
-    static let lightForeground = NSColor(srgbRed: 0.11, green: 0.11, blue: 0.12, alpha: 1)
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        Theme.apply(self)
-        applyColors()
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) 미지원") }
-
-    var isDark: Bool { effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        applyColors()
-    }
-
-    private func applyColors() {
-        nativeBackgroundColor = isDark ? Theme.background : Self.lightBackground
-        nativeForegroundColor = isDark ? Theme.foreground : Self.lightForeground
-        caretColor = isDark ? .systemGray : .darkGray
-        needsDisplay = true
-    }
-}
-
 /// 세션 화면의 "셸" 탭: 위에 셸 목록, 아래에 고른 셸
 struct SessionShellPane: View {
     @ObservedObject var tab: SessionTab
@@ -166,12 +142,10 @@ struct SessionShellPane: View {
 
 private struct ShellHost: View {
     @ObservedObject var shell: ShellSession
-    @Environment(\.colorScheme) private var scheme
-
     var body: some View {
         TerminalHost(terminal: shell.terminal)
             .padding(.leading, 12).padding(.trailing, 4).padding(.vertical, 8)
-            .background(SwiftUI.Color(nsColor: scheme == .dark ? Theme.background : ShellTerminalView.lightBackground))
+            .background(SwiftUI.Color(nsColor: Theme.terminalBackground))
     }
 }
 

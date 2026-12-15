@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// 화면 모드: 시스템 설정을 따르거나 라이트·다크로 고정한다. Claude 터미널은 Claude 출력 색에 맞춰 늘 어둡게 둔다
+/// 화면 모드: 시스템 설정을 따르거나 라이트·다크로 고정한다. 터미널도 따르며, Claude 는 auto 테마일 때 배경을 보고 색을 바꾼다
 enum AppAppearance: String, CaseIterable, Identifiable {
     case system, light, dark
     var id: String { rawValue }
@@ -42,7 +42,7 @@ struct AppearanceSetting: View {
     @State private var mode = AppAppearance.current
 
     var body: some View {
-        SettingRow("화면 모드", "시스템을 고르면 macOS 설정을 따라요. Claude 터미널은 Claude 출력 색에 맞춰 늘 어둡게 보이고, 셸은 이 모드를 따라요.") {
+        SettingRow("화면 모드", "시스템을 고르면 macOS 설정을 따라요. 터미널도 이 모드를 따르니, Claude Code 테마(/theme)를 auto 로 두면 Claude 화면 색도 함께 바뀌어요.") {
             Picker("화면 모드", selection: $mode) {
                 ForEach(AppAppearance.allCases) { Text($0.title).tag($0) }
             }

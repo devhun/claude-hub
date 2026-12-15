@@ -732,7 +732,7 @@ private struct SessionDetail: View {
                     .padding(.leading, 12)
                     .padding(.trailing, 4)
                     .padding(.vertical, 8)
-                    .background(SwiftUI.Color(nsColor: Theme.background))
+                    .background(SwiftUI.Color(nsColor: Theme.terminalBackground))
                     .overlay(alignment: .bottom) {
                         if !tab.running {
                             EndedBanner(tab: tab)
