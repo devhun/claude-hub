@@ -31,6 +31,10 @@ final class SessionTab: ObservableObject, Identifiable {
     /// 이 세션이 쓰는 프로필
     let profileId: String
     @Published var startError: String?
+    /// 원격 기기가 터미널을 맞춰 둔 동안 그 기기의 화면 모드 (true 다크). 이 세션 터미널만 바꾼다
+    @Published var remoteDark: Bool? {
+        didSet { if remoteDark != oldValue { (terminal as? HubTerminalView)?.modeOverride = remoteDark } }
+    }
     let terminal: LocalProcessTerminalView
     /// 세션 화면에서 보고 있는 탭
     enum Pane: String { case terminal, shell, conversation, git, files }

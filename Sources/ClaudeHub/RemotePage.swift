@@ -1013,8 +1013,11 @@ enum RemotePage {
       const t = localStorage.getItem('theme') || 'system', next = THEMES[(THEMES.findIndex(x => x[0] === t) + 1) % THEMES.length][0];
       if (next === 'system') localStorage.removeItem('theme'); else localStorage.setItem('theme', next);
       applyTheme(); toast('화면 모드: ' + THEMES.find(x => x[0] === next)[1]);
+      if (own) sendFit(false);  // 맞춰 둔 터미널도 이 모드로 바꾼다
     };
-    dark.addEventListener('change', applyTheme);
+    // 이 화면이 다크로 보이는지 ('여기에 맞추기' 하면 터미널도 이 모드로 그린다)
+    function webDark() { const t = localStorage.getItem('theme'); return t === 'dark' || (t !== 'light' && dark.matches); }
+    dark.addEventListener('change', () => { applyTheme(); if (own) sendFit(false); });
     applyTheme();
 
     // ── 터미널
@@ -1082,7 +1085,7 @@ enum RemotePage {
     function fitButton() { $('fit').classList.toggle('on', own); $('fit').textContent = own ? '맞춤 해제' : '여기에 맞추기'; }
     function sendFit(take) {
       if (!view || !ws || ws.readyState !== 1) return;
-      send({ t: 'fit', take, cols: Math.floor(($('term').clientWidth - 16) / charWidth()), rows: Math.floor(($('term').clientHeight - 16) / (font * 1.25)) });
+      send({ t: 'fit', take, dark: webDark(), cols: Math.floor(($('term').clientWidth - 16) / charWidth()), rows: Math.floor(($('term').clientHeight - 16) / (font * 1.25)) });
     }
     $('fit').onclick = () => own ? send({ t: 'fit' }) : sendFit(true);
     const bigger = d => {

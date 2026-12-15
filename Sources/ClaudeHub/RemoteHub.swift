@@ -465,6 +465,8 @@ final class RemoteHub: ObservableObject {
     func resolveSizes(by: String? = nil) {
         for t in AppModel.shared.tabs {
             let owner = sizers[t.id].flatMap { clients[$0] }.flatMap { $0.tab === t && $0.want != nil ? $0 : nil }
+            // 맞춘 기기의 화면 모드를 이 세션 터미널에만 쓴다. 맞춤이 풀리면 앱 설정으로 돌아간다
+            if t.remoteDark != owner?.wantDark { t.remoteDark = owner?.wantDark }
             if let owner { owner.applySize(t) } else if sizers.removeValue(forKey: t.id) != nil {
                 let back = dropped[t.id]
                 restoreSize(t)
@@ -507,6 +509,8 @@ final class RemoteClient {
     fileprivate private(set) weak var tab: SessionTab?
     /// 이 화면에 맞는 터미널 크기 (맞추지 않으면 nil)
     fileprivate private(set) var want: (cols: Int, rows: Int)?
+    /// 이 화면의 모드 (true 다크). 맞춰 두면 터미널도 이 모드로 그린다
+    fileprivate private(set) var wantDark: Bool?
     private var lastFit: NSDictionary?
     /// 서버 큐에서만 쓴다
     private var feed: RemoteTerminalFeed?
@@ -773,6 +777,7 @@ final class RemoteClient {
             guard let tab else { return }
             if let c = m["cols"] as? Int, let r = m["rows"] as? Int {
                 want = (min(max(c, 30), 240), min(max(r, 12), 100))
+                wantDark = m["dark"] as? Bool
                 RemoteHub.shared.fit(self, tab, take: m["take"] as? Bool ?? false)
             } else {
                 want = nil

@@ -40,6 +40,8 @@ class HubTerminalView: LocalProcessTerminalView {
 
     private var appearanceWatch: NSKeyValueObservation?
     private var shownDark: Bool?
+    /// 원격 기기가 '여기에 맞추기'를 한 동안 그 기기의 화면 모드 (true 다크). nil 이면 앱 설정을 따른다
+    var modeOverride: Bool? { didSet { if modeOverride != oldValue { applyAppearance() } } }
 
     /// 앱 화면 모드(라이트·다크)에 맞춰 배경·글자색을 바꾼다. 실행 중인 프로그램에도 알려
     /// Claude 의 auto 테마처럼 터미널 배경을 보고 색을 고르는 프로그램이 바로 따라오게 한다
@@ -52,7 +54,7 @@ class HubTerminalView: LocalProcessTerminalView {
     }
 
     private func applyAppearance() {
-        let dark = NSApp.effectiveAppearance.isDark
+        let dark = modeOverride ?? NSApp.effectiveAppearance.isDark
         guard dark != shownDark else { return }
         let first = shownDark == nil
         shownDark = dark
