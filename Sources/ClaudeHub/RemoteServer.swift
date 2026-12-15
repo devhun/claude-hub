@@ -188,7 +188,7 @@ final class RemoteServer {
     }
 
     private func send(_ r: Response, on c: NWConnection) {
-        let reason = [200: "OK", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found"][r.status] ?? "Error"
+        let reason = [200: "OK", 308: "Permanent Redirect", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found"][r.status] ?? "Error"
         var headers = r.headers
         headers["Content-Type"] = r.type
         headers["Content-Length"] = String(r.body.count)

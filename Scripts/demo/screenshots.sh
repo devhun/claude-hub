@@ -7,7 +7,7 @@ U="${1:-${TMPDIR:-/tmp}/claude-hub-demo}"; U="${U%/}"
 ./build.sh >/dev/null
 # 원격 접속: 실제 앱과 겹치지 않는 포트와 가짜 tailscale 을 쓴다
 export CLAUDE_HUB_REMOTE_PORT=18799 CLAUDE_HUB_TOOLS="$U-tools"
-mkdir -p "$CLAUDE_HUB_TOOLS"; rm -f "$CLAUDE_HUB_TOOLS/served"
+mkdir -p "$CLAUDE_HUB_TOOLS"; rm -f "$CLAUDE_HUB_TOOLS/served" "$CLAUDE_HUB_TOOLS/http-only"
 /bin/cp -f Scripts/demo/fake-tailscale.sh "$CLAUDE_HUB_TOOLS/tailscale"
 Scripts/demo/setup.sh "$U"
 D="$U/data"; P="$U/home/projects"; S="$D/snapshots"
@@ -47,8 +47,12 @@ c cmd=close title=shop-web; sleep 1
 c cmd=settings; sleep 1.5; shot settings last settings.png
 c cmd=lab on=1; c cmd=scroll title=Settings to=bottom; sleep 1
 c cmd=click title=Settings x=413 y=257; sleep 1.5  # 실험실 → 원격 접속 "설정…"
+# 웹은 터널 없이 이 Mac 에서 바로 찍는다 (Chrome, Node 22 이상). https 인증서가 없어 http 로 연 것처럼 해서 들어간다
+touch "$CLAUDE_HUB_TOOLS/http-only"
 c cmd=remote method=tailscale do=on; sleep 4
-# 웹은 터널 없이 이 Mac 에서 바로 찍는다 (Chrome, Node 22 이상)
 node Scripts/demo/web-shots.mjs "$D" "$CLAUDE_HUB_REMOTE_PORT" docs/images
+# 창은 https 로 연 모습으로 찍는다
+rm -f "$CLAUDE_HUB_TOOLS/http-only"
+c cmd=remote do=off; sleep 2; c cmd=remote method=tailscale do=on; sleep 4
 shot remote last remote-window.png
 echo "docs/images 에 저장했어요"

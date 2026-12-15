@@ -62,8 +62,12 @@ final class RemoteTunnel: ObservableObject {
         func matches(_ h: String) -> Bool { h == host || h == alias }
     }
     @Published private(set) var address: Address?
-    /// Tailscale Serve 에서 쓰는 경로. 같은 80 포트에 다른 서비스를 경로로 나눠 같이 열 수 있다
+    /// Tailscale Serve 에서 쓰는 경로. 같은 포트(443·80)에 다른 서비스를 경로로 나눠 같이 열 수 있다
     nonisolated static let servePath = "/claude-hub"
+    /// https 로 열었을 때 http 로 들어온 요청을 받는 서버 경로 (https 주소로 돌려보낸다)
+    nonisolated static let toHTTPS = "/__https"
+    /// Tailscale Serve 를 http 로 열었음 (tailnet 에 HTTPS 인증서가 꺼져 있어서)
+    @Published private(set) var plainHTTP = false
     /// cloudflared 로그인 화면을 띄워 둔 상태
     @Published private(set) var loggingIn = false
     /// 로그인·설치 확인을 다시 그리게 한다
@@ -215,11 +219,35 @@ final class RemoteTunnel: ObservableObject {
             guard (o?["CurrentTailnet"] as? [String: Any])?["MagicDNSEnabled"] as? Bool == true else {
                 return failed("Tailscale 의 MagicDNS 가 꺼져 있어요. Tailscale 관리 화면의 DNS 에서 켜 주세요.", gen: gen, again: false)
             }
-            // tailnet 안은 이미 암호화돼 있어 http 로 연다. 같은 포트를 경로로 나눠 쓰려면 --bg 여야 하고, 끌 때 이 경로만 지운다
-            address = Address(scheme: "http", host: String(name.prefix { $0 != "." }), alias: name, base: Self.servePath)
-            let path = ["--http=80", "--set-path=" + Self.servePath]
-            on = ["serve", "--bg", "--yes"] + path + [String(port)]
-            off = ["serve", "--yes"] + path + ["off"]
+            // tailnet 에 HTTPS 인증서가 켜져 있으면(CertDomains) https 로 연다. 브라우저가 안전한 페이지로 봐야
+            // 앱처럼 설치·알림 같은 기능을 쓸 수 있다. 꺼져 있으면 http 로 연다 (tailnet 안은 이미 암호화돼 있다).
+            // 같은 포트를 경로로 나눠 쓰려면 --bg 여야 하고, 끌 때 이 경로만 지운다
+            let certs = (o?["CertDomains"] as? [String] ?? []).map { $0.lowercased() }
+            let https = certs.contains(name)
+            let short = String(name.prefix { $0 != "." })
+            plainHTTP = !https
+            address = https
+                ? Address(scheme: "https", host: name, alias: short, base: Self.servePath)
+                : Address(scheme: "http", host: short, alias: name, base: Self.servePath)
+            let set = "--set-path=" + Self.servePath
+            // 예전 버전의 http 설정이나 앱이 갑자기 꺼져 남은 이 앱의 설정을 먼저 지운다
+            await clearServe(tool, name: name, port: 80)
+            await clearServe(tool, name: name, port: 443)
+            guard gen == generation else { return }
+            if https {
+                // http(짧은 이름 포함)로 들어오면 서버의 \(Self.toHTTPS) 로 보내 https 주소로 돌려보낸다
+                let r = await TunnelProcess.run(tool, ["serve", "--bg", "--yes", "--http=80", set, "http://127.0.0.1:\(port)\(Self.toHTTPS)"], timeout: 15)
+                guard gen == generation else {
+                    _ = await TunnelProcess.run(tool, ["serve", "--yes", "--http=80", set, "off"], timeout: 10)
+                    return
+                }
+                if !r.ok { NSLog("Claude Hub: http→https 설정 실패 \(r.error)") }
+                on = ["serve", "--bg", "--yes", "--https=443", set, String(port)]
+                off = ["serve", "--yes", "--https=443", set, "off", TunnelProcess.then, "serve", "--yes", "--http=80", set, "off"]
+            } else {
+                on = ["serve", "--bg", "--yes", "--http=80", set, String(port)]
+                off = ["serve", "--yes", "--http=80", set, "off"]
+            }
         }
         launch(tool, on, off: off, gen: gen) { [weak self] text in
             guard let self else { return }
@@ -229,6 +257,15 @@ final class RemoteTunnel: ObservableObject {
                 self.openedTailscale(address, tool, funnel: funnel, gen: gen)
             }
         }
+    }
+
+    /// 이 앱 서버로 이어진 servePath 설정이 그 포트에 남아 있으면 지운다 (다른 서비스의 설정은 건드리지 않는다)
+    private func clearServe(_ tool: URL, name: String, port other: Int) async {
+        let r = await TunnelProcess.run(tool, ["serve", "status", "--json"], timeout: 10)
+        let web = ((try? JSONSerialization.jsonObject(with: r.out)) as? [String: Any])?["Web"] as? [String: Any]
+        let handler = ((web?["\(name):\(other)"] as? [String: Any])?["Handlers"] as? [String: Any])?[Self.servePath] as? [String: Any]
+        guard let proxy = handler?["Proxy"] as? String, proxy.contains("127.0.0.1:\(port)") else { return }
+        _ = await TunnelProcess.run(tool, ["serve", "--yes", other == 443 ? "--https=443" : "--http=80", "--set-path=" + Self.servePath, "off"], timeout: 10)
     }
 
     /// 이 Mac 에서 자기 Tailscale 주소로 접속하면 Tailscale 을 거치지 않고 이 Mac 의 다른 서버(80 포트의 nginx 등)에 닿는다.
@@ -242,7 +279,9 @@ final class RemoteTunnel: ObservableObject {
             let r = await TunnelProcess.run(tool, ["serve", "status", "--json"], timeout: 10)
             guard let self, !Task.isCancelled, gen == self.generation else { return }
             let web = ((try? JSONSerialization.jsonObject(with: r.out)) as? [String: Any])?["Web"] as? [String: Any]
-            let here = web?["\(new.alias ?? new.host):80"] as? [String: Any]
+            // Tailscale 설정은 긴 이름(….ts.net)으로 적힌다
+            let full = new.host.contains(".") ? new.host : new.alias ?? new.host
+            let here = web?["\(full):\(new.scheme == "https" ? 443 : 80)"] as? [String: Any]
             let handler = (here?["Handlers"] as? [String: Any])?[new.base] as? [String: Any]
             if (handler?["Proxy"] as? String)?.hasSuffix(":\(self.port)") == true {
                 self.link = .ok
@@ -455,6 +494,8 @@ final class TunnelProcess: @unchecked Sendable {
 
     /// 켜는 명령이 잘 끝나 열려 있다는 표시 (off 가 있을 때)
     static let holding = "claude-hub: holding"
+    /// 끄는 명령을 여러 개 이어 쓸 때 사이에 넣는다
+    static let then = "::then::"
 
     /// $1 = 끄는 명령의 인자 수 (0 이면 없음), 그 뒤로 끄는 명령 인자, 도구, 켜는 명령 인자
     private static let script = """
@@ -472,7 +513,15 @@ final class TunnelProcess: @unchecked Sendable {
     kill $w 2>/dev/null
     if [ ${#off[@]} -gt 0 ]; then
       if [ $s -eq 0 ]; then echo "claude-hub: holding"; cat <&3 >/dev/null; fi
-      "$tool" "${off[@]}" </dev/null >/dev/null 2>&1
+      cmd=()
+      for a in "${off[@]}" "::then::"; do
+        if [ "$a" = "::then::" ]; then
+          [ ${#cmd[@]} -gt 0 ] && "$tool" "${cmd[@]}" </dev/null >/dev/null 2>&1
+          cmd=()
+        else
+          cmd+=("$a")
+        fi
+      done
     fi
     exit 0
     """

@@ -280,6 +280,13 @@ final class RemoteHub: ObservableObject {
         guard allowed(host: r.hostName) else { return .respond(.error(403, "허용하지 않는 주소예요")) }
         // 터널을 거쳐 온 요청이 이 Mac 에서 연 것처럼 꾸미지 못하게 한다 (등록 요청에 '이 Mac' 으로 보인다)
         guard !r.isLocal || !r.isForwarded else { return .respond(.error(403, "허용하지 않는 주소예요")) }
+        // https 로 열었을 때 http(짧은 이름 포함)로 들어온 요청: Tailscale 이 이 경로로 넘겨준다. 같은 경로의 https 주소로 보낸다
+        if !r.isLocal, r.path == RemoteTunnel.toHTTPS || r.path.hasPrefix(RemoteTunnel.toHTTPS + "/") {
+            guard let a = tunnel.address, a.scheme == "https" else { return .respond(.error(404, "없는 주소예요")) }
+            let rest = String(r.path.dropFirst(RemoteTunnel.toHTTPS.count))
+            let to = "https://" + a.host + a.base + (rest.isEmpty ? "/" : rest)
+            return .respond(.init(status: 308, type: "text/plain; charset=utf-8", body: Data(), headers: ["Location": to]))
+        }
         // 다른 사이트가 이 주소로 보내는 요청을 막는다
         let sameOrigin = r.headers["origin"].flatMap { URL(string: $0) }.map { o in
             (o.host ?? "") + (o.port.map { ":\($0)" } ?? "") == r.host

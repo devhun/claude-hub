@@ -31,10 +31,14 @@
 
 | 방법 | 열리는 범위 | 필요한 것 |
 | --- | --- | --- |
-| Tailscale Serve (추천) | 내 Tailscale 네트워크 안 | Mac 과 접속할 기기에 [Tailscale](https://tailscale.com/download), MagicDNS |
+| Tailscale Serve (추천) | 내 Tailscale 네트워크 안 | Mac 과 접속할 기기에 [Tailscale](https://tailscale.com/download), MagicDNS, (https 로 열려면) HTTPS 인증서 |
 | Tailscale Funnel | 인터넷 | Mac 에 Tailscale, 네트워크 관리자의 Funnel 허용 |
 | Cloudflare 도메인 | 인터넷 | Mac 에 [cloudflared](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/), Cloudflare 에 등록한 도메인 |
 | Cloudflare 임시 | 인터넷 | Mac 에 cloudflared. 켤 때마다 주소가 바뀌어 기기를 다시 등록해야 한다 |
+
+Tailscale Serve 는 Tailscale 관리 화면 DNS 에서 **HTTPS Certificates** 를 켜 두면 `https://Mac이름.tailnet이름.ts.net/claude-hub/` 로 열린다. `http://` 나 짧은 이름(`http://Mac이름/claude-hub/`)으로 들어와도 이 주소로 옮겨 준다. 꺼져 있으면 `http://Mac이름/claude-hub/` 로 열고(tailnet 안의 통신은 Tailscale 이 이미 암호화한다) 원격 접속 창에 켜는 방법을 안내한다. 켜면 기기 이름과 tailnet 이름이 인증서 공개 기록(Certificate Transparency)에 남는다.
+
+http 와 https 는 브라우저가 다른 주소로 보므로, 바꾼 뒤에는 기기를 다시 등록해야 한다.
 
 인터넷에 열리는 방법은 주소를 아는 누구나 등록 화면까지 올 수 있다. Cloudflare 도메인을 쓰면 [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/policies/access/) 로 내 계정만 허용해 두는 것을 강력히 추천한다.
 

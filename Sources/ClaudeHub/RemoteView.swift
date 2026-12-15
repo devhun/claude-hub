@@ -109,7 +109,14 @@ struct RemoteWindow: View {
 
     private var tailscale: some View {
         way(.tailscale, ready: RemoteTunnel.tool("tailscale") != nil) {
-            SettingNote("내 Tailscale 네트워크 안에서만 열려요. 폰·태블릿에 Tailscale 앱을 설치하고 로그인하세요. 주소는 http://Mac이름\(RemoteTunnel.servePath)/ 이고, 같은 이름에 다른 서비스를 경로로 나눠 열어 둬도 돼요.")
+            SettingNote("내 Tailscale 네트워크 안에서만 열려요. 폰·태블릿에 Tailscale 앱을 설치하고 로그인하세요. 주소는 https://Mac이름.tailnet이름.ts.net\(RemoteTunnel.servePath)/ 이고(http·짧은 이름으로 들어와도 이 주소로 옮겨 줘요), 같은 이름에 다른 서비스를 경로로 나눠 열어 둬도 돼요.")
+            if hub.active == .tailscale, tunnel.plainHTTP, tunnel.address != nil {
+                HStack(alignment: .firstTextBaseline) {
+                    SettingNote("Tailscale 의 HTTPS 인증서가 꺼져 있어 http 로 열었어요. 관리 화면 DNS 에서 HTTPS Certificates 를 켜고 원격 접속을 다시 켜면 https 로 열려요. 주소가 바뀌어 기기는 다시 등록해야 해요.", .orange)
+                    Spacer()
+                    Button("관리 화면 열기") { Self.open("https://login.tailscale.com/admin/dns") }
+                }
+            }
         } settings: {
             if RemoteTunnel.tool("tailscale") == nil { noTailscale }
         }
