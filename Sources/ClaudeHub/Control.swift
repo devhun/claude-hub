@@ -100,6 +100,43 @@ enum Control {
                 win.setFrame(NSRect(x: screen.minX + 40, y: screen.maxY - h - 40, width: w, height: h), display: true)
             }
             report("resize \(list.count)")
+        case "gitop":
+            // 세션 Git 탭에서 고른 저장소에 작업 (id=탭 id, do=status|hunk|discard|commit|fetch|pull|push|abort|continue,
+            //  path= area=staged|unstaged hunk=번호 action=stage|unstage|discard, msg=커밋 메시지, mode=config|merge|rebase|ffOnly, remote=)
+            guard let t = model.tabs.first(where: { $0.id == info["id"] }), let path = t.gitRepo else { report("gitop 저장소 없음"); break }
+            let repo = t.gitModel(path)
+            Task { @MainActor in
+                repo.message = nil
+                await repo.refresh()
+                switch info["do"] ?? "status" {
+                case "hunk":
+                    let area = GitChange.Area(rawValue: info["area"] ?? "unstaged") ?? .unstaged
+                    guard let c = repo.changes.first(where: { $0.path == info["path"] && $0.area == area }) else { break }
+                    let d = ParsedDiff(await repo.rawDiff(c))
+                    let action: GitRepo.HunkAction = info["action"] == "unstage" ? .unstage : info["action"] == "discard" ? .discard : .stage
+                    await repo.apply(d, hunk: Int(info["hunk"] ?? "0") ?? 0, action)
+                case "discard":
+                    await repo.discard(repo.changes.filter { $0.path == info["path"] && $0.area != .staged })
+                case "commit":
+                    repo.draft = info["msg"] ?? ""
+                    await repo.commit()
+                case "fetch": await repo.fetch()
+                case "pull": await repo.pull(GitRepo.PullMode(rawValue: info["mode"] ?? "config") ?? .config)
+                case "push": await repo.push(remote: info["remote"])
+                case "abort": await repo.resolvePending(continue: false)
+                case "continue": await repo.resolvePending(continue: true)
+                default: break
+                }
+                let b = repo.current
+                let list = repo.changes.map { "\($0.area.rawValue.prefix(2)):\($0.code):\($0.path)" }.joined(separator: ",")
+                var hunks = ""
+                if let p = info["path"], let c = repo.changes.first(where: { $0.path == p && $0.area == .unstaged }) {
+                    let d = ParsedDiff(await repo.rawDiff(c))
+                    hunks = " hunks=\(d.lines.filter { $0.kind == .hunk }.count) split=\(d.splittable)"
+                }
+                self.report("gitop branch=\(repo.branch) up=\(b?.upstream ?? "-") ahead=\(b?.ahead ?? 0) behind=\(b?.behind ?? 0) "
+                    + "pending=\(repo.pending?.title ?? "-") changes=[\(list)]\(hunks) msg=\(repo.message ?? "-") notice=\(repo.notice ?? "-")")
+            }
         case "pane":
             // 세션 화면 탭 바꾸기 (id=탭 id, git=1 이면 Git 탭, pane=terminal|conversation|git|files, repo=고를 저장소 경로)
             if let t = model.tabs.first(where: { $0.id == info["id"] }) {

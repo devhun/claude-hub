@@ -267,6 +267,7 @@ struct GitRepoPane: View {
                 Spacer()
                 GitTabPicker(repo: repo, tab: $tab)
                 Spacer()
+                GitRemoteBar(repo: repo).controlSize(.small)
                 GitRefreshButton(repo: repo).buttonStyle(.borderless)
             }
             .padding(.horizontal, 12).padding(.vertical, 6)

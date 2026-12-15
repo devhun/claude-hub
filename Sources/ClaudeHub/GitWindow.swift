@@ -2,7 +2,8 @@ import AppKit
 import SwiftUI
 
 // 상태 막대의 브랜치를 누르면 여는 git 창: 변경 파일·diff, 브랜치 목록, 커밋 그래프.
-// 바꾸는 조작은 스테이지·스테이지 취소만 한다 (커밋·브랜치 전환은 터미널·Claude 에게 맡김)
+// 바꾸는 조작: 파일·코드 블록 단위 스테이지, 변경 버리기, 커밋, fetch · pull · push
+// (브랜치 전환·병합·강제 push 등은 터미널·Claude 에게 맡김)
 
 // MARK: - git 실행
 
@@ -17,28 +18,66 @@ enum GitRun {
 
     private final class Box: @unchecked Sendable { var data = Data() }
 
-    /// 저장소 폴더에서 git 을 실행한다. 표준 오류는 따로 읽어 큰 출력에서도 멈추지 않게 한다
-    static func run(_ dir: String, _ args: [String]) -> Result {
+    /// 실행 중인 git 을 멈출 때 쓴다 (fetch·push 가 네트워크에서 오래 걸릴 때)
+    final class Job: @unchecked Sendable {
+        private let lock = NSLock()
+        private var process: Process?
+        private(set) var cancelled = false
+        func attach(_ p: Process) {
+            lock.lock()
+            process = p
+            lock.unlock()
+        }
+        func cancel() {
+            lock.lock()
+            cancelled = true
+            if process?.isRunning == true { process?.terminate() }
+            lock.unlock()
+        }
+    }
+
+    /// 저장소 폴더에서 git 을 실행한다. 표준 오류는 따로 읽어 큰 출력에서도 멈추지 않게 한다.
+    /// user: 커밋 훅·인증 도우미가 쓰는 PATH 등 사용자 셸 환경으로 실행 (커밋·fetch·pull·push)
+    /// input: 표준 입력으로 넘길 내용 (패치·커밋 메시지)
+    static func run(_ dir: String, _ args: [String], input: Data? = nil, user: [String: String]? = nil, job: Job? = nil) -> Result {
         guard let git = AppleTools.git else { return Result(status: -1, data: Data(), error: "이 Mac 에 git 이 없어요") }
         let p = Process()
         p.executableURL = git
         p.currentDirectoryURL = URL(fileURLWithPath: dir)
         p.arguments = ["-c", "core.quotepath=off", "-c", "color.ui=false", "-c", "core.pager=cat"] + args
-        var env = ProcessInfo.processInfo.environment
+        var env = user ?? ProcessInfo.processInfo.environment
         env["GIT_OPTIONAL_LOCKS"] = "0"
+        // 비밀번호·편집기를 물을 터미널이 없으니, 묻는 대신 바로 실패하게 한다
         env["GIT_TERMINAL_PROMPT"] = "0"
+        env["GIT_EDITOR"] = "true"
+        env["GIT_MERGE_AUTOEDIT"] = "no"
+        // Claude Code 안에서 앱을 띄웠을 때의 표시가 훅에 섞이지 않게 한다
+        env.removeValue(forKey: "CLAUDECODE")
+        env.removeValue(forKey: "CLAUDE_CODE_ENTRYPOINT")
         p.environment = env
         let out = Pipe(), err = Pipe()
         p.standardOutput = out
         p.standardError = err
-        p.standardInput = FileHandle.nullDevice
+        let inPipe = input.map { _ in Pipe() }
+        p.standardInput = inPipe ?? FileHandle.nullDevice
         do { try p.run() } catch { return Result(status: -1, data: Data(), error: error.localizedDescription) }
+        job?.attach(p)
+        if job?.cancelled == true { p.terminate() }
         let box = Box()
         let group = DispatchGroup()
         group.enter()
         DispatchQueue.global().async {
             box.data = err.fileHandleForReading.readDataToEndOfFile()
             group.leave()
+        }
+        if let inPipe, let input {
+            // 큰 패치도 막히지 않게 따로 쓴다
+            group.enter()
+            DispatchQueue.global().async {
+                try? inPipe.fileHandleForWriting.write(contentsOf: input)
+                try? inPipe.fileHandleForWriting.close()
+                group.leave()
+            }
         }
         let data = out.fileHandleForReading.readDataToEndOfFile()
         group.wait()
@@ -47,15 +86,16 @@ enum GitRun {
         return Result(status: p.terminationStatus, data: data, error: message)
     }
 
-    static func background(_ dir: String, _ args: [String]) async -> Result {
-        await Task.detached(priority: .userInitiated) { run(dir, args) }.value
+    static func background(_ dir: String, _ args: [String], input: Data? = nil, user: [String: String]? = nil,
+                           job: Job? = nil) async -> Result {
+        await Task.detached(priority: .userInitiated) { run(dir, args, input: input, user: user, job: job) }.value
     }
 }
 
 // MARK: - 모델
 
 struct GitChange: Identifiable, Hashable {
-    enum Area: String { case staged, unstaged, untracked, commit }
+    enum Area: String, CaseIterable { case staged, unstaged, untracked, commit }
     let area: Area
     let path: String
     var orig: String?
@@ -171,6 +211,47 @@ enum GitGraph {
 
 // MARK: - 저장소 상태
 
+/// 끝나지 않은 병합·rebase·cherry-pick·revert
+struct GitPending: Equatable {
+    enum Kind { case merge, rebase, cherryPick, revert }
+    let kind: Kind
+    /// git 이 준비해 둔 커밋 메시지 (MERGE_MSG)
+    let message: String?
+
+    var title: String {
+        switch kind {
+        case .merge: return "병합"
+        case .rebase: return "rebase"
+        case .cherryPick: return "cherry-pick"
+        case .revert: return "revert"
+        }
+    }
+    var command: String {
+        switch kind {
+        case .merge: return "merge"
+        case .rebase: return "rebase"
+        case .cherryPick: return "cherry-pick"
+        case .revert: return "revert"
+        }
+    }
+
+    static func detect(gitDir: String) -> GitPending? {
+        let fm = FileManager.default
+        func has(_ name: String) -> Bool { fm.fileExists(atPath: (gitDir as NSString).appendingPathComponent(name)) }
+        let kind: Kind
+        if has("rebase-merge") || has("rebase-apply") { kind = .rebase }
+        else if has("MERGE_HEAD") { kind = .merge }
+        else if has("CHERRY_PICK_HEAD") { kind = .cherryPick }
+        else if has("REVERT_HEAD") { kind = .revert }
+        else { return nil }
+        // 주석(#) 줄은 커밋할 때 지워지므로 미리 빼 둔다
+        let raw = try? String(contentsOfFile: (gitDir as NSString).appendingPathComponent("MERGE_MSG"), encoding: .utf8)
+        let msg = raw?.split(separator: "\n", omittingEmptySubsequences: false).filter { !$0.hasPrefix("#") }
+            .joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        return GitPending(kind: kind, message: kind == .rebase || msg?.isEmpty != false ? nil : msg)
+    }
+}
+
 /// 로그에 보여 줄 범위
 enum GitLogScope: String, CaseIterable {
     case local, current, all
@@ -207,6 +288,16 @@ final class GitRepo: ObservableObject {
     @Published private(set) var busy = false
     @Published var message: String?
     @Published private(set) var scope: GitLogScope = .all
+    /// 커밋 메시지 입력 (저장소마다 남겨 두어 탭을 오가도 유지)
+    @Published var draft = ""
+    /// 오래 걸리는 작업 이름 (가져오는 중… 등). 있으면 멈춤 단추를 보여 준다
+    @Published private(set) var operation: String?
+    /// 잘 끝난 작업 알림 (잠깐 보였다 사라짐)
+    @Published var notice: String?
+    /// 병합·rebase 등이 진행 중이면 그 상태
+    @Published private(set) var pending: GitPending?
+    private var job: GitRun.Job?
+    private var noticeTask: Task<Void, Never>?
     private var scopeLoaded = false
     private(set) var logLimit = 400
     private var lastRefresh = Date.distantPast
@@ -239,8 +330,12 @@ final class GitRepo: ObservableObject {
                 + "%(upstream:track,nobracket)%1f%(committerdate:unix)%1f%(contents:subject)",
             "refs/heads", "refs/remotes",
         ])
-        let (s, h, hash, b) = await (st, hd, hh, br)
+        async let gd = GitRun.background(r, ["rev-parse", "--absolute-git-dir"])
+        let (s, h, hash, b, g) = await (st, hd, hh, br, gd)
         let branchList = Self.parseBranches(b.text)
+        pending = g.ok ? GitPending.detect(gitDir: g.text.trimmingCharacters(in: .whitespacesAndNewlines)) : nil
+        // 병합 충돌을 풀고 커밋할 때 git 이 준비해 둔 메시지를 채워 준다
+        if let p = pending, draft.isEmpty, let m = p.message { draft = m }
         let l = await GitRun.background(r, logArgs(branchList))
 
         root = r
@@ -313,32 +408,196 @@ final class GitRepo: ObservableObject {
         await mutate(headHash == nil ? ["rm", "--cached", "-q", "--"] + paths : ["restore", "--staged", "--"] + paths)
     }
 
-    private func mutate(_ args: [String]) async {
-        guard let r = root, !busy else { return }
+    /// git 으로 저장소를 바꾸고 다시 읽는다. 실패하면 git 의 말을 그대로 보여 준다.
+    /// label: 오래 걸릴 수 있는 작업이면 그 이름 (멈춤 단추를 보여 줌), done: 잘 끝났을 때 알림
+    @discardableResult
+    private func mutate(_ args: [String], input: Data? = nil, user: Bool = false, label: String? = nil,
+                        done: String? = nil, fail: ((GitRun.Result) -> String?)? = nil) async -> Bool {
+        guard let r = root, !busy else { return false }
         busy = true
-        let res = await GitRun.background(r, args)
-        if !res.ok { message = res.error.isEmpty ? "git \(args.first ?? "") 실패" : res.error }
+        operation = label
+        let j = GitRun.Job()
+        job = j
+        let res = await GitRun.background(r, args, input: input, user: user ? AppModel.shared.toolEnvironment : nil, job: j)
+        job = nil
+        operation = nil
+        if j.cancelled {
+            message = "멈췄어요"
+        } else if !res.ok {
+            notice = nil
+            let text = [res.error, res.text.trimmingCharacters(in: .whitespacesAndNewlines)].filter { !$0.isEmpty }.joined(separator: "\n")
+            message = fail?(res) ?? (text.isEmpty ? "git \(args.first ?? "") 실패" : text)
+        } else if let done {
+            show(done)
+        }
         busy = false
         await refresh()
         // 상태 막대의 변경 수도 바로 맞춘다
         AppModel.shared.refreshGit(dir: dir, force: true)
+        return res.ok && !j.cancelled
+    }
+
+    /// 진행 중인 fetch·push 등을 멈춘다
+    func cancel() { job?.cancel() }
+
+    private func show(_ text: String) {
+        notice = text
+        noticeTask?.cancel()
+        noticeTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            if !Task.isCancelled { self?.notice = nil }
+        }
+    }
+
+    // MARK: 코드 블록 단위 스테이지
+
+    enum HunkAction { case stage, unstage, discard }
+
+    /// diff 의 코드 블록 하나만 스테이지·스테이지 취소·되돌리기 한다.
+    /// 고른 블록만으로 패치를 다시 만들어 git apply 로 넣는다 (Sourcetree 와 같은 방식)
+    func apply(_ d: ParsedDiff, hunk: Int, _ action: HunkAction) async {
+        guard let patch = d.patch(hunk: hunk) else { return }
+        let args: [String]
+        switch action {
+        case .stage: args = ["apply", "--cached", "--whitespace=nowarn", "-"]
+        case .unstage: args = ["apply", "--cached", "-R", "--whitespace=nowarn", "-"]
+        case .discard: args = ["apply", "-R", "--whitespace=nowarn", "-"]
+        }
+        await mutate(args, input: patch) { res in
+            // 보고 있던 diff 와 파일이 그새 달라졌으면 패치가 맞지 않는다
+            res.error.contains("does not apply") || res.error.contains("patch failed")
+                ? "파일이 그사이 바뀌어 이 블록을 적용하지 못했어요. 다시 읽은 diff 로 해 보세요.\n" + res.error : nil
+        }
+    }
+
+    // MARK: 변경 버리기
+
+    /// 작업 폴더의 변경을 버린다 (스테이지한 내용은 그대로). 추적하지 않는 파일은 휴지통으로 옮긴다
+    func discard(_ list: [GitChange]) async {
+        guard let r = root else { return }
+        let tracked = list.filter { $0.area == .unstaged && $0.code != "U" }
+        let untracked = list.filter { $0.area == .untracked }
+        var failed: [String] = []
+        for c in untracked {
+            let url = URL(fileURLWithPath: r).appendingPathComponent(c.path)
+            do { try FileManager.default.trashItem(at: url, resultingItemURL: nil) } catch { failed.append(c.path) }
+        }
+        if !tracked.isEmpty {
+            await mutate(["checkout", "--"] + tracked.map(\.path))
+        } else {
+            await refresh()
+            AppModel.shared.refreshGit(dir: dir, force: true)
+        }
+        if !failed.isEmpty { message = "휴지통으로 옮기지 못했어요: " + failed.joined(separator: ", ") }
+    }
+
+    // MARK: 커밋
+
+    var stagedCount: Int { changes.filter { $0.area == .staged }.count }
+    var conflictCount: Int { changes.filter { $0.code == "U" }.count }
+
+    /// 스테이지한 변경을 draft 메시지로 커밋한다 (커밋 훅도 사용자 셸 환경으로 돈다)
+    func commit() async {
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        let ok = await mutate(["commit", "--cleanup=strip", "-F", "-"], input: Data((text + "\n").utf8), user: true,
+                              label: "커밋하는 중…") { res in
+            let all = res.error + res.text
+            if all.contains("Please tell me who you are") || all.contains("user.email") {
+                return "커밋에 쓸 이름·이메일이 없어요. 터미널에서 git config --global user.name / user.email 을 설정하세요.\n" + res.error
+            }
+            return nil
+        }
+        if ok {
+            draft = ""
+            show("커밋했어요")
+        }
+    }
+
+    // MARK: 원격
+
+    var current: GitBranch? { branches.first { $0.current && !$0.remote } }
+    var remotes: [String] { Array(Set(branches.filter(\.remote).compactMap { $0.name.split(separator: "/").first.map(String.init) })).sorted() }
+
+    func fetch() async {
+        await mutate(["fetch", "--all", "--prune"], user: true, label: "가져오는 중…", done: "가져왔어요")
+    }
+
+    enum PullMode: String { case config, merge, rebase, ffOnly }
+
+    func pull(_ mode: PullMode = .config) async {
+        var args = ["pull"]
+        switch mode {
+        case .config: break
+        case .merge: args.append("--no-rebase")
+        // 커밋하지 않은 변경은 잠시 치워 두었다가 받은 뒤 되돌려 놓는다 (rebase 는 깨끗한 작업 폴더가 필요해서)
+        case .rebase: args += ["--rebase", "--autostash"]
+        case .ffOnly: args.append("--ff-only")
+        }
+        await mutate(args, user: true, label: "받는 중…", done: "받아 왔어요") { res in
+            let all = res.error + "\n" + res.text
+            if all.contains("divergent branches") || all.contains("Need to specify how to reconcile") {
+                return "로컬과 원격에 서로 다른 커밋이 있어요. Pull 메뉴에서 병합 또는 rebase 를 골라 받으세요."
+            }
+            if all.contains("would be overwritten") {
+                return "받아 올 내용이 커밋하지 않은 변경과 겹쳐요. 먼저 커밋하거나 변경을 정리하세요.\n" + res.error
+            }
+            if all.contains("CONFLICT") {
+                return "충돌이 났어요. 충돌(U) 파일을 고쳐 스테이지한 뒤 커밋하세요 (rebase 중이면 '계속'). 그만두려면 '취소'를 누르세요."
+            }
+            return nil
+        }
+    }
+
+    /// 현재 브랜치를 올린다. 추적하는 원격 브랜치가 없으면 같은 이름으로 만들고 추적한다
+    func push(remote: String? = nil) async {
+        guard let b = current else { return }
+        var args = ["push"]
+        if b.upstream.isEmpty || b.gone {
+            guard let r = remote ?? remotes.first else { message = "원격 저장소(remote)가 없어요"; return }
+            args += ["-u", r, "HEAD:refs/heads/" + b.name]
+        }
+        await mutate(args, user: true, label: "올리는 중…", done: "올렸어요") { res in
+            let all = res.error + res.text
+            if all.contains("[rejected]") || all.contains("non-fast-forward") || all.contains("fetch first") {
+                return "원격에 내 쪽에 없는 커밋이 있어 올리지 못했어요. 먼저 Pull 하세요."
+            }
+            return nil
+        }
+    }
+
+    /// 진행 중인 병합·rebase 등을 그만두거나 이어 간다
+    func resolvePending(continue go: Bool) async {
+        guard let p = pending else { return }
+        let ok = await mutate([p.command, go ? "--continue" : "--abort"], user: true, label: go ? "이어서 하는 중…" : "취소하는 중…",
+                              done: go ? "\(p.title) 작업을 마쳤어요" : "\(p.title) 작업을 취소했어요") { res in
+            (res.error + res.text).contains("CONFLICT")
+                ? "다음 커밋에서 또 충돌이 났어요. 충돌(U) 파일을 고쳐 스테이지한 뒤 다시 '계속'을 누르세요." : nil
+        }
+        if ok, !go { draft = "" }
     }
 
     // MARK: diff
 
     func diff(_ c: GitChange, commit: String? = nil) async -> String {
-        guard let r = root else { return "" }
+        String(decoding: await rawDiff(c, commit: commit), as: UTF8.self)
+    }
+
+    /// 패치로 다시 쓸 수 있게 사용자 설정(외부 diff·textconv·접두어·문맥 줄 수)에 흔들리지 않는 diff 를 받는다
+    func rawDiff(_ c: GitChange, commit: String? = nil) async -> Data {
+        guard let r = root else { return Data() }
         let paths = (c.orig.map { [$0] } ?? []) + [c.path]
+        let common = ["--no-ext-diff", "--no-textconv", "-U3", "--src-prefix=a/", "--dst-prefix=b/"]
         let args: [String]
         switch c.area {
-        case .staged: args = ["diff", "--cached", "-M", "--no-ext-diff", "--"] + paths
-        case .unstaged: args = ["diff", "--no-ext-diff", "--"] + paths
-        case .untracked: args = ["diff", "--no-index", "--no-ext-diff", "--", "/dev/null", c.path]
+        case .staged: args = ["diff", "--cached", "-M"] + common + ["--"] + paths
+        case .unstaged: args = ["diff"] + common + ["--"] + paths
+        case .untracked: args = ["diff", "--no-index"] + common + ["--", "/dev/null", c.path]
         case .commit:
-            guard let commit else { return "" }
-            args = ["show", "--format=", "-m", "--first-parent", "-M", "--no-ext-diff", commit, "--"] + paths
+            guard let commit else { return Data() }
+            args = ["show", "--format=", "-m", "--first-parent", "-M"] + common + [commit, "--"] + paths
         }
-        return await GitRun.background(r, args).text
+        return await GitRun.background(r, args).data
     }
 
     func files(of hash: String) async -> [GitChange] {
@@ -444,6 +703,8 @@ struct DiffLine: Identifiable {
     let old: Int?
     let new: Int?
     let text: String
+    /// 속한 코드 블록 번호 (머리글 줄은 nil)
+    var hunk: Int?
 }
 
 struct ParsedDiff {
@@ -451,55 +712,100 @@ struct ParsedDiff {
     var truncated = false
     /// 가장 긴 줄의 표시 폭 (한글 등은 두 칸으로 센다)
     var columns = 0
+    /// 패치를 다시 만들 때 쓰는 원본 바이트: 파일 머리글과 코드 블록들 (줄 끝 \n 포함)
+    private var header = Data()
+    private var hunks: [Data] = []
+    private var files = 0
+    /// 블록 단위로 나눠 적용할 수 없는 diff (새 파일·삭제·이름 변경·권한 변경·바이너리·충돌)
+    private var whole = false
 
     static let maxLines = 20000
 
     init() {}
 
-    init(_ text: String) {
-        var pieces = text.split(separator: "\n", omittingEmptySubsequences: false)
-        if pieces.last == "" { pieces.removeLast() }
+    init(_ text: String) { self.init(Data(text.utf8)) }
+
+    /// 바이트 그대로 줄을 나눈다 (CRLF·UTF-8 이 아닌 파일도 패치를 깨뜨리지 않게)
+    init(_ data: Data) {
+        var raws = data.split(separator: 0x0A, omittingEmptySubsequences: false)
+        if raws.last?.isEmpty == true { raws.removeLast() }
         var old = 0, new = 0, inHunk = false
-        for raw in pieces {
-            if lines.count >= Self.maxLines { truncated = true; break }
-            let s = raw.replacingOccurrences(of: "\t", with: "    ")
-            if s.hasPrefix("diff --git") || s.hasPrefix("diff --cc") { inHunk = false; continue }
+        let markers = ["new file mode", "deleted file mode", "rename from", "copy from", "old mode", "Binary files",
+                       "GIT binary patch", "similarity index"]
+        for raw in raws {
+            var s = String(decoding: raw, as: UTF8.self)
+            if s.hasSuffix("\r") { s.removeLast() }
+            let bytes = Data(raw) + Data([0x0A])
+            if s.hasPrefix("diff --git") || s.hasPrefix("diff --cc") || s.hasPrefix("diff --combined") {
+                inHunk = false
+                files += 1
+                if !s.hasPrefix("diff --git") { whole = true }
+                header = bytes
+                continue
+            }
             if s.hasPrefix("@@") {
                 inHunk = true
+                if s.hasPrefix("@@@") { whole = true }
+                hunks.append(bytes)
                 // @@ -12,5 +12,7 @@ 함수 이름
                 let parts = s.split(separator: " ")
                 if parts.count > 2 {
                     old = Int(parts[1].dropFirst().split(separator: ",").first ?? "") ?? 0
                     new = Int(parts[2].dropFirst().split(separator: ",").first ?? "") ?? 0
                 }
-                append(.hunk, nil, nil, s)
+                if lines.count < Self.maxLines { append(.hunk, nil, nil, s) }
                 continue
             }
             guard inHunk else {
-                // 파일 머리글 중 알아 둘 만한 것만 (새 파일·삭제·이름 변경·바이너리)
+                if markers.contains(where: { s.hasPrefix($0) }) { whole = true }
+                // 패치 머리글은 파일 이름 줄만 쓴다 (index 줄의 해시는 필요 없음)
+                if s.hasPrefix("--- ") || s.hasPrefix("+++ ") { header += bytes }
+                // 파일 머리글 중 알아 둘 만한 것만 보여 준다 (새 파일·삭제·이름 변경·바이너리)
                 let skip = ["index ", "--- ", "+++ "]
-                if !s.isEmpty, !skip.contains(where: { s.hasPrefix($0) }) { append(.meta, nil, nil, s) }
+                if !s.isEmpty, !skip.contains(where: { s.hasPrefix($0) }), lines.count < Self.maxLines {
+                    append(.meta, nil, nil, s)
+                }
                 continue
             }
+            hunks[hunks.count - 1] += bytes
+            guard lines.count < Self.maxLines else { truncated = true; continue }
+            let shown = s.replacingOccurrences(of: "\t", with: "    ")
             switch s.first {
-            case "+": append(.add, nil, new, s); new += 1
-            case "-": append(.del, old, nil, s); old += 1
-            case "\\": append(.meta, nil, nil, s)
-            default: append(.ctx, old, new, s); old += 1; new += 1
+            case "+": append(.add, nil, new, shown); new += 1
+            case "-": append(.del, old, nil, shown); old += 1
+            case "\\": append(.meta, nil, nil, shown)
+            default: append(.ctx, old, new, shown); old += 1; new += 1
             }
         }
     }
 
     private mutating func append(_ kind: DiffLine.Kind, _ old: Int?, _ new: Int?, _ text: String) {
-        lines.append(DiffLine(id: lines.count, kind: kind, old: old, new: new, text: text))
+        let h = kind == .hunk || !hunks.isEmpty ? hunks.count - 1 : nil
+        lines.append(DiffLine(id: lines.count, kind: kind, old: old, new: new, text: text, hunk: kind == .meta && h == nil ? nil : h))
         let w = text.unicodeScalars.reduce(0) { $0 + ($1.value >= 0x1100 ? 2 : 1) }
         columns = max(columns, w)
     }
+
+    /// 코드 블록마다 따로 스테이지할 수 있는지
+    var splittable: Bool { files == 1 && !whole && !truncated && !hunks.isEmpty }
+
+    /// 블록 하나만 담은 패치 (git apply 로 넣을 수 있는 형태)
+    func patch(hunk i: Int) -> Data? {
+        guard splittable, hunks.indices.contains(i) else { return nil }
+        return header + hunks[i]
+    }
+}
+
+/// diff 의 코드 블록 머리 줄에 붙는 단추 (스테이지·스테이지 취소·되돌리기)
+struct HunkActions {
+    let area: GitChange.Area
+    let run: (Int, GitRepo.HunkAction) -> Void
 }
 
 struct DiffView: View {
     let diff: ParsedDiff
     let placeholder: String
+    var actions: HunkActions? = nil
 
     private static let charWidth: CGFloat = 7.3
     private static let gutter: CGFloat = 44
@@ -534,12 +840,17 @@ struct DiffView: View {
 
     private func row(_ l: DiffLine) -> some View {
         HStack(spacing: 0) {
-            Text(l.old.map(String.init) ?? "")
-                .frame(width: Self.gutter, alignment: .trailing)
-                .foregroundStyle(.secondary.opacity(0.7))
-            Text(l.new.map(String.init) ?? "")
-                .frame(width: Self.gutter, alignment: .trailing)
-                .foregroundStyle(.secondary.opacity(0.7))
+            if l.kind == .hunk, let a = actions, diff.splittable, let h = l.hunk {
+                // 블록 머리 줄의 줄 번호 칸에 단추를 둔다 (가로로 길게 스크롤해도 왼쪽에 보이게)
+                hunkButtons(a, h).fixedSize().frame(minWidth: Self.gutter * 2, alignment: .leading)
+            } else {
+                Text(l.old.map(String.init) ?? "")
+                    .frame(width: Self.gutter, alignment: .trailing)
+                    .foregroundStyle(.secondary.opacity(0.7))
+                Text(l.new.map(String.init) ?? "")
+                    .frame(width: Self.gutter, alignment: .trailing)
+                    .foregroundStyle(.secondary.opacity(0.7))
+            }
             Text(l.text)
                 .foregroundStyle(l.kind == .hunk || l.kind == .meta ? Color.secondary : Color.primary)
                 .lineLimit(1)
@@ -547,8 +858,35 @@ struct DiffView: View {
                 .padding(.leading, 10)
             Spacer(minLength: 0)
         }
-        .frame(height: 18)
+        .frame(height: l.kind == .hunk && actions != nil && diff.splittable ? 24 : 18)
         .background(background(l.kind))
+    }
+
+    @ViewBuilder
+    private func hunkButtons(_ a: HunkActions, _ h: Int) -> some View {
+        HStack(spacing: 4) {
+            if a.area == .staged {
+                hunkButton("minus", "블록 내리기", "이 코드 블록만 스테이지 취소") { a.run(h, .unstage) }
+            } else if a.area == .unstaged {
+                hunkButton("plus", "스테이지", "이 코드 블록만 스테이지") { a.run(h, .stage) }
+                hunkButton("arrow.uturn.backward", nil, "이 코드 블록의 변경 버리기") { a.run(h, .discard) }
+            }
+        }
+        .padding(.leading, 4)
+    }
+
+    private func hunkButton(_ icon: String, _ title: String?, _ help: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 3) {
+                Image(systemName: icon).font(.system(size: 9, weight: .bold))
+                if let title { Text(title).font(.system(size: 11)) }
+            }
+            .padding(.horizontal, 6).padding(.vertical, 2)
+            .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 4))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
     }
 
     private func background(_ k: DiffLine.Kind) -> Color {
@@ -587,6 +925,7 @@ struct GitWindowView: View {
             .toolbar {
                 ToolbarItem(placement: .principal) { GitTabPicker(repo: repo, tab: $tab) }
                     .hideSharedBackground()
+                ToolbarItem(placement: .primaryAction) { GitRemoteBar(repo: repo) }
                 ToolbarItem(placement: .primaryAction) { GitRefreshButton(repo: repo) }
             }
             .navigationTitle(((repo.root ?? dir) as NSString).lastPathComponent)
@@ -652,6 +991,70 @@ struct GitTabPicker: View {
     }
 }
 
+/// fetch · pull · push 단추. 진행 중이면 작업 이름과 멈춤 단추를 보여 준다
+struct GitRemoteBar: View {
+    @ObservedObject var repo: GitRepo
+    @State private var askPush = false
+
+    var body: some View {
+        let b = repo.current
+        HStack(spacing: 6) {
+            if let op = repo.operation {
+                ProgressView().controlSize(.small)
+                Text(op).font(.caption).foregroundStyle(.secondary)
+                Button { repo.cancel() } label: { Image(systemName: "stop.fill") }
+                    .help("멈추기")
+            }
+            Button { Task { await repo.fetch() } } label: {
+                Label("Fetch", systemImage: "arrow.triangle.2.circlepath")
+            }
+            .help("원격의 새 커밋·브랜치를 가져와요 (작업 폴더는 그대로)")
+            .disabled(repo.busy || repo.remotes.isEmpty)
+            Menu {
+                Button("설정대로 받기") { Task { await repo.pull(.config) } }
+                Button("병합으로 받기 (merge)") { Task { await repo.pull(.merge) } }
+                Button("rebase 로 받기") { Task { await repo.pull(.rebase) } }
+                Button("빨리 감기만 (fast-forward)") { Task { await repo.pull(.ffOnly) } }
+            } label: {
+                Label(b.map { $0.behind > 0 ? "Pull \($0.behind)" : "Pull" } ?? "Pull", systemImage: "arrow.down")
+            } primaryAction: {
+                Task { await repo.pull(.config) }
+            }
+            .help(pullHelp(b))
+            .disabled(repo.busy || b == nil || b?.upstream.isEmpty != false || b?.gone == true)
+            Button {
+                if b?.upstream.isEmpty != false || b?.gone == true { askPush = true } else { Task { await repo.push() } }
+            } label: {
+                Label(b.map { $0.ahead > 0 ? "Push \($0.ahead)" : "Push" } ?? "Push", systemImage: "arrow.up")
+            }
+            .help(pushHelp(b))
+            .disabled(repo.busy || b == nil || repo.remotes.isEmpty)
+        }
+        .labelStyle(.titleAndIcon)
+        .fixedSize()
+        .confirmationDialog("원격에 새 브랜치를 만들어 올릴까요?", isPresented: $askPush) {
+            ForEach(repo.remotes, id: \.self) { r in
+                Button("\(r)/\(b?.name ?? "") 로 올리기") { Task { await repo.push(remote: r) } }
+            }
+            Button("취소", role: .cancel) {}
+        } message: {
+            Text("\(b?.name ?? "") 브랜치가 추적하는 원격 브랜치가 없어요. 같은 이름으로 만들고 앞으로 그 브랜치를 추적해요.")
+        }
+    }
+
+    private func pullHelp(_ b: GitBranch?) -> String {
+        guard let b else { return "브랜치에 있지 않아요 (HEAD 분리)" }
+        if b.upstream.isEmpty || b.gone { return "추적하는 원격 브랜치가 없어요" }
+        return "\(b.upstream) 의 새 커밋을 받아 합쳐요" + (b.behind > 0 ? " (\(b.behind)개)" : "") + " · ▾ 에서 방식 선택"
+    }
+
+    private func pushHelp(_ b: GitBranch?) -> String {
+        guard let b else { return "브랜치에 있지 않아요 (HEAD 분리)" }
+        if b.upstream.isEmpty || b.gone { return "원격에 같은 이름의 브랜치를 만들어 올려요" }
+        return "\(b.upstream) 로 올려요" + (b.ahead > 0 ? " (\(b.ahead)개)" : "")
+    }
+}
+
 struct GitRefreshButton: View {
     @ObservedObject var repo: GitRepo
 
@@ -671,6 +1074,45 @@ struct GitRepoBody: View {
     @State private var logJump: String?
 
     var body: some View {
+        VStack(spacing: 0) {
+            if let m = repo.message {
+                // 오류는 화면 위에 띠로 보여 준다 (아래 커밋 칸을 가리지 않게). 훅·원격의 긴 출력도 스크롤해서 읽는다
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    ScrollView {
+                        Text(m).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxHeight: 120)
+                    .fixedSize(horizontal: false, vertical: true)
+                    Button("닫기") { repo.message = nil }.controlSize(.small)
+                }
+                .padding(.horizontal, 12).padding(.vertical, 8)
+                .background(Color.orange.opacity(0.12))
+                Divider()
+            }
+            content
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if let n = repo.notice {
+                Label(n, systemImage: "checkmark.circle.fill")
+                    .padding(.horizontal, 12).padding(.vertical, 7)
+                    .background(.regularMaterial, in: Capsule())
+                    .padding(12)
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: repo.notice)
+        .task { await repo.refresh() }
+        // 터미널·Claude 가 바꾼 것을 반영: 앱으로 돌아오거나 창이 앞으로 올 때 다시 읽는다
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await repo.refresh(force: false) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+            Task { await repo.refresh(force: false) }
+        }
+    }
+
+    private var content: some View {
         Group {
             if !repo.loaded {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -702,26 +1144,6 @@ struct GitRepoBody: View {
                 case .log: GitLogView(repo: repo, selection: $logSelection, jump: $logJump)
                 }
             }
-        }
-        .overlay(alignment: .bottom) {
-            if let m = repo.message {
-                HStack(spacing: 10) {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                    Text(m).lineLimit(3).textSelection(.enabled)
-                    Button("닫기") { repo.message = nil }
-                }
-                .padding(10)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
-                .padding(12)
-            }
-        }
-        .task { await repo.refresh() }
-        // 터미널·Claude 가 바꾼 것을 반영: 앱으로 돌아오거나 창이 앞으로 올 때 다시 읽는다
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            Task { await repo.refresh(force: false) }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
-            Task { await repo.refresh(force: false) }
         }
     }
 }
@@ -783,11 +1205,15 @@ private struct GitChangesView: View {
     /// 접은 폴더 (기본은 모두 펼침)
     @State private var collapsed: Set<String> = []
 
+    /// 변경을 버리기 전에 묻는다 (되돌릴 수 없어서)
+    @State private var confirm: DiscardRequest?
+
     private var selected: GitChange? { repo.changes.first { $0.id == selection } }
 
     var body: some View {
         // 파일 목록 : diff = 3 : 7
         RatioSplit(fraction: 0.3, minLeft: 220, minRight: 360) {
+            VStack(spacing: 0) {
                 List(selection: $selection) {
                     section("스테이지됨", .staged)
                     section("변경됨", .unstaged)
@@ -796,16 +1222,44 @@ private struct GitChangesView: View {
                         Text("커밋하지 않은 변경이 없어요").foregroundStyle(.secondary)
                     }
                 }
+                // 영역(스테이지됨 등)이 통째로 사라질 때 고른 줄이 목록에 남는 일이 있어, 영역 구성이 바뀌면 새로 그린다
+                .id(GitChange.Area.allCases.map { a in repo.changes.contains { $0.area == a } ? "1" : "0" }.joined())
+                Divider()
+                GitCommitBox(repo: repo)
+            }
         } right: {
-                DiffView(diff: diff, placeholder: repo.changes.isEmpty ? "" : "왼쪽에서 파일을 고르면 변경 내용을 보여 줘요")
+            DiffView(diff: diff, placeholder: repo.changes.isEmpty ? "" : "왼쪽에서 파일을 고르면 변경 내용을 보여 줘요",
+                     actions: selected.map { c in
+                         HunkActions(area: c.area) { h, action in
+                             if action == .discard {
+                                 confirm = DiscardRequest(title: "이 코드 블록의 변경을 버릴까요?", detail: c.path) {
+                                     Task { await repo.apply(diff, hunk: h, .discard) }
+                                 }
+                             } else {
+                                 Task { await repo.apply(diff, hunk: h, action) }
+                             }
+                         }
+                     })
         }
         .disabled(repo.busy)
         .task(id: "\(selection ?? "")#\(repo.version)") {
             guard let c = selected else { diff = ParsedDiff(); return }
-            let text = await repo.diff(c)
-            diff = ParsedDiff(text)
+            let data = await repo.rawDiff(c)
+            diff = await Task.detached { ParsedDiff(data) }.value
         }
         .onAppear { if selection == nil { selection = firstInTree } }
+        // 블록을 다 옮겨 이 영역에서 파일이 사라지면 반대쪽의 같은 파일을 고른다
+        .onChange(of: repo.version) { _ in
+            guard let id = selection, !repo.changes.contains(where: { $0.id == id }) else { return }
+            let path = String(id.split(separator: "|", maxSplits: 1).last ?? "")
+            selection = repo.changes.first { $0.path == path }?.id ?? firstInTree
+        }
+        .alert(confirm?.title ?? "", isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } })) {
+            Button("버리기", role: .destructive) { confirm?.run(); confirm = nil }
+            Button("취소", role: .cancel) { confirm = nil }
+        } message: {
+            Text((confirm?.detail ?? "") + "\n버린 변경은 되돌릴 수 없어요.")
+        }
     }
 
     /// 트리에서 맨 위에 보이는 파일 (폴더가 파일보다 먼저 나온다)
@@ -875,6 +1329,16 @@ private struct GitChangesView: View {
     @ViewBuilder
     private func menu(_ c: GitChange) -> some View {
         Button(c.area == .staged ? "스테이지 취소" : "스테이지") { toggle(c) }
+        if c.area == .unstaged, c.code != "U" {
+            Button("변경 버리기…") {
+                confirm = DiscardRequest(title: "이 파일의 변경을 버릴까요?", detail: c.path) { Task { await repo.discard([c]) } }
+            }
+        } else if c.area == .untracked {
+            Button("휴지통으로 옮기기…") {
+                confirm = DiscardRequest(title: "이 파일을 휴지통으로 옮길까요?", detail: c.path) { Task { await repo.discard([c]) } }
+            }
+        }
+        Divider()
         if let root = repo.root {
             Button("Finder 에서 보기") {
                 NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: root).appendingPathComponent(c.path)])
@@ -900,6 +1364,82 @@ private struct GitChangesView: View {
                 ?? repo.changes.first { $0.path == c.path }
             selection = moved?.id
         }
+    }
+}
+
+/// 되돌릴 수 없는 작업을 하기 전에 묻는 내용
+private struct DiscardRequest {
+    let title: String
+    let detail: String
+    let run: () -> Void
+}
+
+/// 변경 목록 아래 커밋 입력 칸
+private struct GitCommitBox: View {
+    @ObservedObject var repo: GitRepo
+    @FocusState private var focused: Bool
+    @State private var askAbort = false
+
+    private var rebasing: Bool { repo.pending?.kind == .rebase }
+    private var canCommit: Bool {
+        !repo.busy && repo.stagedCount > 0 && repo.conflictCount == 0 && !rebasing
+            && !repo.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+    private var hint: String {
+        if rebasing { return "rebase 중이에요. 충돌을 고쳐 스테이지한 뒤 '계속'을 누르세요" }
+        if repo.conflictCount > 0 { return "충돌 파일 \(repo.conflictCount)개를 고쳐 스테이지하세요" }
+        if repo.stagedCount == 0 { return "스테이지한 변경이 없어요" }
+        return "스테이지한 파일 \(repo.stagedCount)개"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let p = repo.pending {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    Text("\(p.title) 진행 중").font(.callout)
+                    Spacer()
+                    if p.kind != .merge {
+                        Button("계속") { Task { await repo.resolvePending(continue: true) } }
+                            .disabled(repo.busy || repo.conflictCount > 0)
+                    }
+                    Button("취소") { askAbort = true }
+                        .disabled(repo.busy)
+                        .help("\(p.title) 전으로 되돌려요")
+                }
+                .controlSize(.small)
+                .alert("\(p.title) 작업을 취소할까요?", isPresented: $askAbort) {
+                    Button("취소하기", role: .destructive) { Task { await repo.resolvePending(continue: false) } }
+                    Button("계속 작업", role: .cancel) {}
+                } message: {
+                    Text("\(p.title) 전 상태로 되돌려요. 충돌을 고친 내용은 사라져요.")
+                }
+            }
+            ZStack(alignment: .topLeading) {
+                TextEditor(text: $repo.draft)
+                    .font(.system(size: 12))
+                    .scrollContentBackground(.hidden)
+                    .focused($focused)
+                if repo.draft.isEmpty {
+                    Text("커밋 메시지").foregroundStyle(.tertiary).padding(.leading, 5).allowsHitTesting(false)
+                }
+            }
+            .frame(height: 64)
+            .padding(4)
+            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).stroke(focused ? Color.accentColor.opacity(0.6) : .clear))
+            HStack {
+                Text(hint).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                Spacer()
+                Button("커밋") { Task { await repo.commit() } }
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(!canCommit)
+                    .help("스테이지한 변경을 커밋 (⌘↩)")
+            }
+        }
+        .padding(8)
     }
 }
 
