@@ -1,4 +1,5 @@
 import AppKit
+import SwiftTerm
 
 /// UI 확인용 원격 조작 (개발·시험 전용).
 /// CLAUDE_HUB_CONTROL=<채널> 로 실행한 앱만 켜진다. 평소 실행에서는 아무것도 듣지 않는다.
@@ -46,6 +47,28 @@ enum Control {
         case "select":
             model.selectedId = info["id"].flatMap { $0.isEmpty ? nil : $0 }
             report("select \(model.selectedId ?? "nil")")
+        case "shell":
+            // 셸 패널 (id= do=add|close|next|type text=). 셸 목록과 고른 셸의 화면 끝부분을 알려 준다
+            if let t = model.tabs.first(where: { $0.id == info["id"] }) {
+                let p = t.shells
+                switch info["do"] {
+                case "add":
+                    t.pane = .shell
+                    var env = model.toolEnvironment
+                    env.merge(model.profile(t.profileId).environment) { _, new in new }
+                    env["TERM"] = "xterm-256color"
+                    p.add(cwd: t.cwd, environment: env)
+                case "close": p.current.map(p.close)
+                case "next": p.step(1)
+                case "type": p.current?.terminal.send(txt: (info["text"] ?? "").replacingOccurrences(of: "\\n", with: "\n"))
+                default: break
+                }
+                let cur = p.current?.terminal
+                let screen = cur?.terminalContentSnapshot(region: .history(maximumScrollbackRows: 0))?.rows
+                    .map { $0.cells.map { $0.isBlank ? " " : $0.text }.joined().trimmingCharacters(in: .whitespaces) }
+                    .filter { !$0.isEmpty }.suffix(4).joined(separator: " / ") ?? ""
+                report("shell n=\(p.shells.count) sel=\(p.current?.name ?? "-") names=\(p.shells.map(\.name).joined(separator: ",")) running=\(cur?.process.running ?? false) screen=\(screen)")
+            }
         case "appearance":
             // 화면 모드 (mode=system|light|dark). 시험 실행에서는 저장하지 않는다
             if let m = info["mode"].flatMap(AppAppearance.init) { AppAppearance.current = m }
@@ -116,8 +139,10 @@ enum Control {
                     }
                 }
                 if let k = info["key"].flatMap(UInt16.init) {
-                    events.append(NSEvent.keyEvent(with: .keyDown, location: at, modifierFlags: info["mod"] == "control" ? .control : info["mod"] == "shift" ? [.command, .shift] : .command, timestamp: ProcessInfo.processInfo.systemUptime,
-                                                   windowNumber: w.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: k))
+                    let mods: NSEvent.ModifierFlags = ["control": .control, "shift": [.command, .shift], "ctrlshift": [.control, .shift], "none": []][info["mod"] ?? ""] ?? .command
+                    let ch = info["chars"] ?? ""
+                    events.append(NSEvent.keyEvent(with: .keyDown, location: at, modifierFlags: mods, timestamp: ProcessInfo.processInfo.systemUptime,
+                                                   windowNumber: w.windowNumber, context: nil, characters: ch, charactersIgnoringModifiers: ch, isARepeat: false, keyCode: k))
                 }
                 events.compactMap { $0 }.forEach { NSApp.postEvent($0, atStart: false) }
                 report("input " + events.map { e in e.map { "\($0.type.rawValue) window=\($0.window === w)" } ?? "nil" }.joined(separator: ", "))

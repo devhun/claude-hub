@@ -740,6 +740,9 @@ private struct SessionDetail: View {
                     }
                     .opacity(tab.pane == .terminal ? 1 : 0)
                     .allowsHitTesting(tab.pane == .terminal)
+                if tab.pane == .shell {
+                    SessionShellPane(tab: tab, panel: tab.shells)
+                }
                 if tab.pane == .conversation {
                     SessionConversationPane(sessionId: tab.sessionId, projectsDir: model.profile(tab.profileId).projectsDir)
                         .id(tab.id + tab.sessionId)
@@ -773,6 +776,8 @@ private struct SessionPaneTabs: View {
     var body: some View {
         HStack(spacing: 2) {
             item("터미널", icon: "terminal", on: tab.pane == .terminal) { select(.terminal) }
+            item("셸", icon: "apple.terminal", on: tab.pane == .shell) { select(.shell) }
+                .hint("세션 폴더에서 셸을 열어요. 여러 개를 열 수 있어요 (⌃`)")
             item("대화", icon: "text.bubble", on: tab.pane == .conversation) { select(.conversation) }
                 .hint("이 세션의 대화를 표·링크까지 꾸며서 보여 줘요")
             item("Git", icon: "arrow.triangle.branch", on: tab.pane == .git) { select(.git) }
@@ -784,6 +789,12 @@ private struct SessionPaneTabs: View {
         .padding(.horizontal, 8).padding(.vertical, 4)
         // ⌘⇧G 로 오가기
         .background(Button("") { select(tab.pane == .git ? .terminal : .git) }.keyboardShortcut("g", modifiers: [.command, .shift]).hidden())
+        // ⌃` 로 셸 탭 (VS Code 의 터미널과 같은 키)
+        .background(KeyMonitor { e in
+            guard e.keyCode == 50, e.modifierFlags.intersection([.command, .control, .option, .shift]) == .control else { return false }
+            select(tab.pane == .shell ? .terminal : .shell)
+            return true
+        })
         // ⌘⇧E 로 파일 탭 (VS Code 의 탐색기와 같은 키)
         .background(Button("") { select(tab.pane == .files ? .terminal : .files) }.keyboardShortcut("e", modifiers: [.command, .shift]).hidden())
     }

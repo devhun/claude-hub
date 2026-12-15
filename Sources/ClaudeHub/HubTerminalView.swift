@@ -12,7 +12,7 @@ import SwiftTerm
 ///
 /// `defaults write kr.huns.claudehub imeDebug -bool true` 로 켜면 입력 흐름을 앱 데이터 폴더의 ime.log 에 남긴다
 /// (입력한 글자가 그대로 기록되므로 확인이 끝나면 끈다)
-final class HubTerminalView: LocalProcessTerminalView {
+class HubTerminalView: LocalProcessTerminalView {
     static var debug: Bool { UserDefaults.standard.bool(forKey: "imeDebug") }
 
     /// 조합 중에 누르면 확정과 키를 나눠 보낼 키: Return, keypad Enter, Tab, ←→↓↑

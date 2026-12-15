@@ -33,10 +33,17 @@ final class SessionTab: ObservableObject, Identifiable {
     @Published var startError: String?
     let terminal: LocalProcessTerminalView
     /// 세션 화면에서 보고 있는 탭
-    enum Pane: String { case terminal, conversation, git, files }
+    enum Pane: String { case terminal, shell, conversation, git, files }
     @Published var pane = Pane.terminal
     /// 파일 탭의 트리·고른 파일 (탭을 오가도 남는다)
     @MainActor private(set) lazy var files = FileBrowser(root: cwd)
+    /// 셸 탭의 셸들 (처음 열 때 만든다)
+    private var shellPanel: ShellPanel?
+    @MainActor var shells: ShellPanel {
+        if let p = shellPanel { return p }
+        let p = ShellPanel(); shellPanel = p; return p
+    }
+    @MainActor func closeShells() { shellPanel?.closeAll() }
     /// Git 탭에서 고른 저장소
     @Published var gitRepo: String?
     /// Git 탭 저장소 목록 (탭을 오갈 때 바로 보이도록 남겨 둠)
@@ -930,6 +937,7 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
             tab.terminal.terminate()
         }
         guard let index = tabs.firstIndex(where: { $0.id == tab.id }) else { return }
+        Task { @MainActor in tab.closeShells() }
         // 같은 프로필 탭 안에서 옆 세션을 고른다
         let list = visibleTabs
         let i = list.firstIndex { $0.id == tab.id } ?? 0
