@@ -28,6 +28,15 @@ c cmd=pane id=T1 pane=terminal; sleep 0.5
 c cmd=select id=T3; sleep 1.5; shot perm 0 permission.png
 c cmd=select id=T5; c cmd=branch id=T5 dir="$P/shop-web"; sleep 3; shot gittab 0 git-tab.png
 c cmd=pane id=T5 git=0; c cmd=select id=T1; sleep 1
+c cmd=pane id=T1 pane=files; c cmd=file id=T1 open=src; c cmd=file id=T1 open=src/cart; c cmd=file id=T1 path=src/cart/useCart.ts; sleep 4
+shot files 0 files.png
+c cmd=shell id=T1 do=add zdotdir="$U/home"; sleep 2
+c cmd=shell id=T1 do=type text='clear; git status -sb\n'; sleep 1
+c cmd=shell id=T1 do=type text='git log --oneline --graph -8\n'; sleep 1.5
+# 가려진 창의 터미널은 그리기를 멈추므로 크기를 살짝 바꿔 다시 그리게 한다
+c cmd=resize w=1430 h=880; sleep 0.5; c cmd=resize w=1440 h=880; sleep 1.5
+shot shell 0 shell.png
+c cmd=pane id=T1 pane=terminal; sleep 0.5
 c cmd=select id=history:all:default; sleep 2; shot history 0 history.png
 c cmd=select id=T1; sleep 1
 c cmd=git dir="$P/shop-web" tab=log; sleep 2.5

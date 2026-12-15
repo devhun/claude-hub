@@ -48,7 +48,7 @@ enum Control {
             model.selectedId = info["id"].flatMap { $0.isEmpty ? nil : $0 }
             report("select \(model.selectedId ?? "nil")")
         case "shell":
-            // 셸 패널 (id= do=add|close|next|type text=). 셸 목록과 고른 셸의 화면 끝부분을 알려 준다
+            // 셸 패널 (id= do=add|close|next|type text=, add 에 zdotdir=셸 설정 폴더). 셸 목록과 고른 셸의 화면 끝부분을 알려 준다
             if let t = model.tabs.first(where: { $0.id == info["id"] }) {
                 let p = t.shells
                 switch info["do"] {
@@ -57,6 +57,8 @@ enum Control {
                     var env = model.toolEnvironment
                     env.merge(model.profile(t.profileId).environment) { _, new in new }
                     env["TERM"] = "xterm-256color"
+                    // 시연용: 실제 홈의 셸 설정·기록 대신 이 폴더의 것을 쓴다 (스크린샷에 사용자 정보가 찍히지 않게)
+                    if let z = info["zdotdir"] { env["ZDOTDIR"] = z; env["HISTFILE"] = z + "/.zsh_history" }
                     p.add(cwd: t.cwd, environment: env)
                 case "close": p.current.map(p.close)
                 case "next": p.step(1)

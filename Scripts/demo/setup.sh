@@ -11,6 +11,11 @@ U="${U%/}"
 H=$U/home; D=$U/data
 rm -rf "$U"; mkdir -p "$H/.claude" "$H/.claude-profiles/work" "$H/.local/bin" "$D/status" "$D/usage" "$H/projects"
 ln -sf "$DEMO/fake-claude.py" "$H/.local/bin/claude"
+# 셸 패널 시연용 zsh 설정 (ZDOTDIR=$H 로 띄우면 실제 홈의 설정·기록을 쓰지 않는다)
+cat > "$H/.zshrc" <<'Z'
+PROMPT='%F{cyan}%1~%f %# '
+RPROMPT=''
+Z
 
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 export GIT_AUTHOR_NAME="Demo" GIT_AUTHOR_EMAIL="demo@example.com" GIT_COMMITTER_NAME="Demo" GIT_COMMITTER_EMAIL="demo@example.com"
