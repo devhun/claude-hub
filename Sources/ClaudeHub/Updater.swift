@@ -325,6 +325,9 @@ final class UpdateController: ObservableObject {
             NSWorkspace.shared.open(Updater.releasesPageURL)
             return
         }
+        // 설치하려면 앱을 다시 켜야 하므로 저장하지 않은 파일은 받기 전에 묻는다
+        guard CodeViewer.confirmQuit() else { return }
+        CodeViewer.skipUnsavedCheck = true
         busy = true
         status = "\(tag) 받는 중…"
         DispatchQueue.global(qos: .userInitiated).async {
@@ -338,6 +341,7 @@ final class UpdateController: ObservableObject {
                     // 정상 종료 경로: 세션 목록 저장 → claude 종료 → 교체 → 새 버전이 --resume 으로 복원
                     quitApp(force: true)
                 } catch {
+                    CodeViewer.skipUnsavedCheck = false
                     self.status = "설치 실패: \(error.localizedDescription)"
                     Self.alert("업데이트 설치 실패", error.localizedDescription)
                 }

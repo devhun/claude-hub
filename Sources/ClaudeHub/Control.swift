@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import SwiftTerm
 
 /// UI 확인용 원격 조작 (개발·시험 전용).
@@ -206,6 +207,37 @@ enum Control {
             CodeViewer.shared.web.evaluateJavaScript(info["code"] ?? "") { r, e in
                 self.report("js \(r.map { "\($0)" } ?? "-") \(e.map { "\(($0 as NSError).userInfo)" } ?? "")")
             }
+        case "record":
+            // 메인 창 녹화 (시연 영상용). do=start name= | caption text= | stop. 자막은 화면 아래에 그린다
+            switch info["do"] {
+            case "start":
+                let url = dir.appendingPathComponent((info["name"] ?? "demo") + ".mp4")
+                ScreenRecorder.current?.stop {}
+                ScreenRecorder.current = ScreenRecorder(url: url)
+                report("record start \(ScreenRecorder.current?.started == true)")
+            case "caption":
+                ScreenRecorder.current?.caption = info["text"] ?? ""
+                report("record caption")
+            case "stop":
+                guard let r = ScreenRecorder.current else { report("record 없음"); break }
+                ScreenRecorder.current = nil
+                r.stop { self.report("record stop \(r.frames) frames \(r.url.lastPathComponent)") }
+            default: report("record ?")
+            }
+        case "editor":
+            // 파일 편집 (do=reload|keep|discard|save, path=전체 경로). 저장하지 않은 파일과 충돌 상태를 알려 준다
+            let v = CodeViewer.shared
+            Task { @MainActor in
+                switch info["do"] {
+                case "reload": v.reloadFromDisk()
+                case "keep": v.keepMine()
+                case "discard": if let p = info["path"] { v.discard([p]) }
+                case "save": if let p = info["path"] { _ = await v.save(p) }
+                default: break
+                }
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                self.report("editor dirty=\(v.dirty.map { ($0 as NSString).lastPathComponent }.sorted()) conflict=\(v.conflict.map { ($0 as NSString).lastPathComponent } ?? "-")")
+            }
         case "mdjs":
             // Markdown 보기 화면에서 자바스크립트를 실행한다 (code=…)
             guard let web = MarkdownWebView.current else { report("mdjs 화면 없음"); break }
@@ -310,6 +342,7 @@ enum Control {
             report("remote \(hub.pairURL ?? "-") on=\(hub.running) method=\(tunnel.method.rawValue) url=\(tunnel.address?.url ?? "-") link=\(tunnel.link) typed=\(hub.typedCode ?? "-") pending=\(hub.pending?.number ?? "-") devices=\(hub.devices.count) online=\(hub.online.count)")
         case "quit":
             report("quit")
+            CodeViewer.skipUnsavedCheck = true
             // 메인 큐 블록 안에서 바로 끝내면 세션 종료를 기다리는 단계가 돌지 못해 멈춘다
             quitApp(force: true)
         default:
@@ -354,5 +387,99 @@ enum Control {
             if (try? png.write(to: url)) != nil { files.append(url.lastPathComponent) }
         }
         return files
+    }
+}
+
+
+// MARK: - 녹화 (시험·시연용)
+
+/// 메인 창을 일정 간격으로 찍어 H.264 영상으로 쓴다. 앱 자신의 창만 찍으므로 화면 기록 권한이 필요 없다
+@MainActor
+final class ScreenRecorder {
+    static var current: ScreenRecorder?
+    let url: URL
+    private(set) var frames = 0
+    private(set) var started = false
+    var caption = ""
+    private var writer: AVAssetWriter?
+    private var input: AVAssetWriterInput?
+    private var adaptor: AVAssetWriterInputPixelBufferAdaptor?
+    private var timer: Timer?
+    private var start = Date()
+    private let size: CGSize
+    private let window: NSWindow?
+    private static let fps = 15.0
+    /// 창 크기 대비 영상 크기 (화면 배율 2 에서 1.5 배)
+    private static let scale: CGFloat = 1.5
+
+    init(url: URL) {
+        self.url = url
+        window = NSApp.windows.first { $0.isVisible && $0.identifier?.rawValue.hasPrefix("main") == true }
+            ?? NSApp.windows.filter { $0.isVisible && $0.frame.width > 400 }.max { $0.frame.width < $1.frame.width }
+        let f = window?.frame.size ?? CGSize(width: 1440, height: 880)
+        size = CGSize(width: (f.width * Self.scale / 2).rounded() * 2, height: (f.height * Self.scale / 2).rounded() * 2)
+        try? FileManager.default.removeItem(at: url)
+        guard window != nil, let w = try? AVAssetWriter(outputURL: url, fileType: .mp4) else { return }
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: size.width, AVVideoHeightKey: size.height,
+            AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: 3_000_000, AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel],
+        ])
+        input.expectsMediaDataInRealTime = true
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferWidthKey as String: size.width, kCVPixelBufferHeightKey as String: size.height,
+        ])
+        w.add(input)
+        guard w.startWriting() else { return }
+        w.startSession(atSourceTime: .zero)
+        writer = w; self.input = input; self.adaptor = adaptor
+        started = true
+        start = Date()
+        capture()
+        timer = Timer.scheduledTimer(withTimeInterval: 1 / Self.fps, repeats: true) { _ in MainActor.assumeIsolated { ScreenRecorder.current?.capture() } }
+        RunLoop.main.add(timer!, forMode: .common)
+    }
+
+    private func capture() {
+        guard let window, let input, let adaptor, input.isReadyForMoreMediaData, let pool = adaptor.pixelBufferPool,
+              let cg = CGWindowListCreateImage(.null, .optionIncludingWindow, CGWindowID(window.windowNumber), [.boundsIgnoreFraming, .bestResolution])
+        else { return }
+        var buffer: CVPixelBuffer?
+        CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer)
+        guard let buffer else { return }
+        CVPixelBufferLockBaseAddress(buffer, [])
+        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+        guard let ctx = CGContext(data: CVPixelBufferGetBaseAddress(buffer), width: Int(size.width), height: Int(size.height), bitsPerComponent: 8,
+                                  bytesPerRow: CVPixelBufferGetBytesPerRow(buffer), space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else { return }
+        ctx.setFillColor(NSColor(white: 0.08, alpha: 1).cgColor)
+        ctx.fill(CGRect(origin: .zero, size: size))
+        ctx.interpolationQuality = .high
+        ctx.draw(cg, in: CGRect(origin: .zero, size: size))
+        if !caption.isEmpty { drawCaption(ctx) }
+        let t = CMTime(seconds: Date().timeIntervalSince(start), preferredTimescale: 600)
+        if adaptor.append(buffer, withPresentationTime: t) { frames += 1 }
+    }
+
+    /// 화면 아래 가운데에 반투명 상자와 자막
+    private func drawCaption(_ ctx: CGContext) {
+        let font = NSFont.systemFont(ofSize: 15 * Self.scale, weight: .semibold)
+        let text = NSAttributedString(string: caption, attributes: [.font: font, .foregroundColor: NSColor.white])
+        let line = CTLineCreateWithAttributedString(text)
+        let b = CTLineGetBoundsWithOptions(line, .useOpticalBounds)
+        let pad = 14 * Self.scale
+        let box = CGRect(x: (size.width - b.width) / 2 - pad, y: 70 * Self.scale, width: b.width + pad * 2, height: b.height + pad * 1.2)
+        ctx.setFillColor(NSColor(white: 0, alpha: 0.78).cgColor)
+        ctx.addPath(CGPath(roundedRect: box, cornerWidth: 10 * Self.scale, cornerHeight: 10 * Self.scale, transform: nil))
+        ctx.fillPath()
+        ctx.textPosition = CGPoint(x: box.minX + pad, y: box.minY + pad * 0.6 - b.minY)
+        CTLineDraw(line, ctx)
+    }
+
+    func stop(_ done: @escaping () -> Void) {
+        timer?.invalidate(); timer = nil
+        guard let writer, let input else { done(); return }
+        input.markAsFinished()
+        writer.finishWriting { DispatchQueue.main.async { done() } }
     }
 }

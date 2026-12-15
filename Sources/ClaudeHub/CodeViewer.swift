@@ -2,7 +2,8 @@ import AppKit
 import SwiftUI
 import WebKit
 
-/// 코드 보기: 앱에 넣어 둔 Monaco 편집기(VS Code 의 편집기 부분)를 웹 화면 하나에 띄운다.
+/// 코드 보기·편집: 앱에 넣어 둔 Monaco 편집기(VS Code 의 편집기 부분)를 웹 화면 하나에 띄운다.
+/// 고친 내용은 편집기 안에 두고(파일을 옮겨 다녀도 유지), ⌘S 로 저장할 때만 디스크에 쓴다.
 /// 화면은 한 번에 하나만 보이므로 모든 세션이 같이 쓰고, 파일 탭을 처음 열 때 만든다.
 /// 파일은 앱 번들에서만 읽고 밖으로는 아무것도 요청하지 않는다
 @MainActor
@@ -19,8 +20,12 @@ final class CodeViewer: NSObject, ObservableObject {
     @Published private(set) var server: LanguageServer?
     private var languageID = ""
     @Published private(set) var error: String?
+    /// 저장하지 않은 파일
+    @Published private(set) var dirty: Set<String> = []
+    /// 고치는 동안 디스크에서 바뀐 파일 (지금 보는 파일일 때만)
+    @Published private(set) var conflict: String?
     private(set) var ready = false
-    private var wanted: (path: String, text: String, target: FileTarget?)?
+    private var wanted: (path: String, text: String, target: FileTarget?, editable: Bool)?
     private var revealed: UUID?
     /// 지금 편집기를 쓰는 파일 탭
     private weak var files: FileBrowser?
@@ -56,7 +61,7 @@ final class CodeViewer: NSObject, ObservableObject {
     func show(path: String, text: String, target: FileTarget?, in files: FileBrowser) {
         self.files = files
         if let w = wanted, w.path == path, w.text == text, w.target == target { return }
-        wanted = (path, text, target?.path == path ? target : nil)
+        wanted = (path, text, target?.path == path ? target : nil, FileManager.default.isWritableFile(atPath: path))
         push()
     }
 
@@ -66,11 +71,14 @@ final class CodeViewer: NSObject, ObservableObject {
         var at: [Int] = []
         if let t = w.target, t.id != revealed { revealed = t.id; at = [t.line, t.column] }
         Task {
-            let r = try? await web.callAsyncJavaScript("return show(path, text, at)", arguments: ["path": w.path, "text": w.text, "at": at], contentWorld: .page)
-            guard wanted?.path == w.path, let names = r as? [String], names.count == 2 else { return }
-            languageID = names[0]
-            language = names[1]
-            server = LanguageServer.find(language: names[0])
+            let r = try? await web.callAsyncJavaScript("return show(path, text, at, editable)",
+                                                       arguments: ["path": w.path, "text": w.text, "at": at, "editable": w.editable], contentWorld: .page)
+            guard wanted?.path == w.path, let names = r as? [Any], names.count == 3,
+                  let id = names[0] as? String, let name = names[1] as? String else { return }
+            languageID = id
+            language = name
+            conflict = (names[2] as? Bool) == true ? w.path : nil
+            server = LanguageServer.find(language: id)
             reattach()
         }
     }
@@ -133,6 +141,16 @@ extension CodeViewer: WKScriptMessageHandler, WKNavigationDelegate {
             if let w = whenReady { whenReady = nil; w() } else { files?.refresh() }
         } 
         else if let e = o["error"] as? String { error = e }
+        else if let p = o["dirty"] as? String {
+            if (o["on"] as? Bool) == true {
+                dirty.insert(p)
+                // 고치기 시작한 미리보기 탭은 다른 파일에 자리를 내주지 않게 고정한다
+                files?.pin(p)
+            } else {
+                dirty.remove(p)
+            }
+        }
+        else if let p = o["save"] as? String { Task { await save(p) } }
         else if let p = o["open"] as? String, let at = o["at"] as? [Int], at.count == 2 {
             let from = o["from"] as? [Int] ?? []
             files?.jump(to: p, line: at[0], column: at[1], from: from.count == 2 ? (from[0], from[1]) : nil)
@@ -151,6 +169,118 @@ extension CodeViewer: WKScriptMessageHandler, WKNavigationDelegate {
 
     /// 메모리가 모자라 웹 화면이 꺼지면 다시 띄우고 보던 파일을 다시 넣는다
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { load() }
+}
+
+// MARK: - 저장
+
+extension CodeViewer {
+    enum SaveResult: Sendable { case ok, changed, failed(String) }
+
+    /// 고친 내용을 디스크에 쓴다. 그 사이 디스크가 바뀌었으면 덮어쓸지 묻는다. 저장했으면 true
+    @discardableResult
+    func save(_ path: String, force: Bool = false) async -> Bool {
+        guard let r = try? await web.callAsyncJavaScript("return textOf(path)", arguments: ["path": path], contentWorld: .page) as? [String],
+              r.count == 2 else { return false }
+        let text = r[0], base = r[1]
+        let result = await Task.detached(priority: .userInitiated) { Self.write(path, text, base: base, force: force) }.value
+        switch result {
+        case .ok:
+            call("saved(path, text)", ["path": path, "text": text])
+            if conflict == path { conflict = nil }
+            return true
+        case .changed:
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "‘\((path as NSString).lastPathComponent)’ 이 디스크에서 바뀌었어요"
+            alert.informativeText = "고치는 동안 다른 곳(Claude 등)에서 이 파일을 바꿨어요. 덮어쓰면 그 변경은 사라져요."
+            alert.addButton(withTitle: "덮어쓰기")
+            alert.addButton(withTitle: "취소")
+            guard alert.runModal() == .alertFirstButtonReturn else { return false }
+            return await save(path, force: true)
+        case .failed(let why):
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "‘\((path as NSString).lastPathComponent)’ 을 저장하지 못했어요"
+            alert.informativeText = why
+            alert.runModal()
+            return false
+        }
+    }
+
+    /// 원래 파일의 인코딩(BOM·UTF-16·한글 완성형)대로 쓴다. 제자리에 써서 권한·링크를 지킨다
+    nonisolated static func write(_ path: String, _ text: String, base: String, force: Bool) -> SaveResult {
+        let url = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+        let old = FileManager.default.contents(atPath: url.path)
+        if !force, let old, let disk = FileBrowser.decode(old), disk != base, disk != text { return .changed }
+        guard let data = FileBrowser.encode(text, like: old) else {
+            return .failed("이 파일은 한글 완성형(EUC-KR)으로 저장돼 있는데, 그 인코딩으로 쓸 수 없는 글자가 들어 있어요.")
+        }
+        do { try data.write(to: url) } catch { return .failed(error.localizedDescription) }
+        return .ok
+    }
+
+    /// 디스크 내용으로 바꾼다 (충돌 막대의 "디스크 내용 불러오기")
+    func reloadFromDisk() {
+        guard let p = conflict, let w = wanted, w.path == p else { return }
+        call("reload(path, text)", ["path": p, "text": w.text])
+        conflict = nil
+    }
+
+    /// 고친 내용을 지킨다 (충돌 막대의 "내 것 유지"). 저장하면 지금 디스크 내용 위에 덮어쓴다
+    func keepMine() {
+        guard let p = conflict, let w = wanted, w.path == p else { return }
+        call("keepMine(path, text)", ["path": p, "text": w.text])
+        conflict = nil
+    }
+
+    func discard(_ paths: [String]) {
+        for p in paths where dirty.contains(p) { call("discard(path)", ["path": p]); dirty.remove(p) }
+        if let c = conflict, paths.contains(c) { conflict = nil }
+    }
+
+    /// 이미 물어봤거나(업데이트) 시험용으로 끌 때는 다시 묻지 않는다
+    static var skipUnsavedCheck = false
+
+    /// 앱을 끌 때: 저장하지 않은 파일이 있으면 묻는다. 꺼도 되면 true
+    /// (저장은 웹 화면에서 내용을 받아야 해 기다릴 수 없으므로, 저장하지 않고 끄거나 취소하고 직접 저장한다)
+    static func confirmQuit() -> Bool {
+        guard available, !skipUnsavedCheck, !shared.dirty.isEmpty else { return true }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "저장하지 않은 파일이 \(shared.dirty.count)개 있어요"
+        alert.informativeText = shared.dirty.sorted().map { "• " + ($0 as NSString).lastPathComponent }.joined(separator: "\n")
+            + "\n\n끄면 고친 내용이 사라져요. 저장하려면 취소하고 파일 탭에서 ⌘S 로 저장하세요."
+        alert.addButton(withTitle: "취소")
+        alert.addButton(withTitle: "저장하지 않고 종료")
+        NSApp.activate(ignoringOtherApps: true)
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
+    /// 저장하지 않은 파일이 있으면 묻는다 (저장 / 저장 안 함 / 취소). 닫아도 되면 true
+    func confirmClose(_ paths: [String], what: String) async -> Bool {
+        let unsaved = paths.filter(dirty.contains)
+        guard !unsaved.isEmpty else { return true }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = unsaved.count == 1
+            ? "‘\((unsaved[0] as NSString).lastPathComponent)’ 의 변경을 저장할까요?"
+            : "저장하지 않은 파일이 \(unsaved.count)개 있어요. 저장할까요?"
+        alert.informativeText = (unsaved.count > 1 ? unsaved.map { "• " + ($0 as NSString).lastPathComponent }.joined(separator: "\n") + "\n\n" : "")
+            + "저장하지 않으면 고친 내용이 사라져요. (\(what))"
+        alert.addButton(withTitle: "저장")
+        alert.addButton(withTitle: "저장 안 함")
+        alert.addButton(withTitle: "취소")
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            for p in unsaved { guard await save(p) else { return false } }
+            return true
+        case .alertSecondButtonReturn:
+            discard(unsaved)
+            return true
+        default:
+            return false
+        }
+    }
 }
 
 /// claudehub-editor://app/<경로> → 번들의 editor 폴더

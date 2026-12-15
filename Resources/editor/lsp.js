@@ -94,7 +94,8 @@ function filesChanged(list) {
     const changes = list.filter(f => f.path.startsWith(c.root + '/')).map(f => ({ uri: monaco.Uri.file(f.path).toString(), type: f.type }));
     if (changes.length) c.ready.then(() => c.notify('workspace/didChangeWatchedFiles', { changes }), () => {});
   }
-  for (const m of monaco.editor.getModels()) if (m !== model && list.some(f => f.path === m.uri.path)) m.dispose();
+  // 미리보기용으로 읽어 둔 것만 버린다 (고치던 파일은 지킨다)
+  for (const m of monaco.editor.getModels()) if (m !== model && !isKept(m) && list.some(f => f.path === m.uri.path)) m.dispose();
 }
 
 const toRange = r => new monaco.Range(r.start.line + 1, r.start.character + 1, r.end.line + 1, r.end.character + 1);

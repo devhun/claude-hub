@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 세션 화면의 파일 탭. 왼쪽: 세션을 연 폴더의 파일 트리, 오른쪽: 고른 파일의 내용 (보기 전용)
+/// 세션 화면의 파일 탭. 왼쪽: 세션을 연 폴더의 파일 트리, 오른쪽: 고른 파일의 내용 (코드는 고쳐서 ⌘S 로 저장)
 struct SessionFilePane: View {
     @ObservedObject private var editor = CodeViewer.shared
     @ObservedObject var files: FileBrowser
@@ -128,6 +128,7 @@ struct SessionFilePane: View {
         if CodeViewer.available {
             VStack(spacing: 0) {
                 if let s = editor.server { LanguageServerBar(server: s) }
+                if editor.conflict == path { ConflictBar(editor: editor) }
                 CodeView(path: path, text: text, files: files).background(SwiftUI.Color(nsColor: Theme.background))
             }
         } else {
@@ -148,6 +149,7 @@ private struct FileTabBar: View {
     @ObservedObject var files: FileBrowser
     let relative: (String) -> String
     @State private var hover: String?
+    @ObservedObject private var editor = CodeViewer.shared
 
     var body: some View {
         ScrollViewReader { scroll in
@@ -168,10 +170,13 @@ private struct FileTabBar: View {
             Image(systemName: FileIcon.symbol(name).0).font(.system(size: 11)).foregroundStyle(FileIcon.symbol(name).1)
             (t.pinned ? Text(name) : Text(name).italic()).font(.callout).foregroundStyle(active ? .primary : .secondary)
             if same { Text(((t.path as NSString).deletingLastPathComponent as NSString).lastPathComponent).font(.caption).foregroundStyle(.secondary) }
+            let unsaved = editor.dirty.contains(t.path)
             Button { files.close([t.path]) } label: {
-                Image(systemName: "xmark").font(.system(size: 9, weight: .semibold)).frame(width: 18, height: 18).contentShape(Rectangle())
+                // 저장하지 않은 탭은 마우스를 올리기 전까지 ● 로 보여 준다
+                Image(systemName: unsaved && hover != t.path ? "circle.fill" : "xmark")
+                    .font(.system(size: unsaved && hover != t.path ? 7 : 9, weight: .semibold)).frame(width: 18, height: 18).contentShape(Rectangle())
             }
-            .buttonStyle(.borderless).opacity(active || hover == t.path ? 1 : 0)
+            .buttonStyle(.borderless).opacity(active || unsaved || hover == t.path ? 1 : 0)
             .help(active ? "닫기 (⌘W)" : "닫기").accessibilityLabel("\(name) 닫기")
         }
         .lineLimit(1).fixedSize()
@@ -256,6 +261,25 @@ private struct FileHeader: View {
         }
         parts.append(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))
         return parts.joined(separator: " · ")
+    }
+}
+
+/// 고치는 동안 디스크에서 파일이 바뀌었을 때 편집기 위에 띄운다
+private struct ConflictBar: View {
+    @ObservedObject var editor: CodeViewer
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            Text("고치는 동안 이 파일이 디스크에서 바뀌었어요 (Claude 등).").font(.callout)
+            Spacer()
+            Button("디스크 내용 불러오기") { editor.reloadFromDisk() }.help("고친 내용 대신 디스크 내용을 보여 줘요. ⌘Z 로 되돌릴 수 있어요")
+            Button("내 것 유지") { editor.keepMine() }.help("고친 내용을 그대로 두고, 저장하면 디스크 내용을 덮어써요")
+        }
+        .controlSize(.small)
+        .padding(.horizontal, 12).padding(.vertical, 6)
+        .background(SwiftUI.Color.orange.opacity(0.12))
+        .overlay(alignment: .bottom) { Divider() }
     }
 }
 

@@ -172,8 +172,14 @@ final class FileBrowser: ObservableObject {
         if let i = tabs.firstIndex(where: { $0.path == path }), !tabs[i].pinned { tabs[i].pinned = true }
     }
 
-    /// 탭들을 닫는다. 보던 탭이 닫히면 남은 탭 가운데 가장 최근에 본 것을 보여 준다
+    /// 탭들을 닫는다. 저장하지 않은 파일이 있으면 먼저 묻는다
     func close(_ paths: [String]) {
+        guard CodeViewer.available, paths.contains(where: CodeViewer.shared.dirty.contains) else { closeTabs(paths); return }
+        Task { if await CodeViewer.shared.confirmClose(paths, what: "탭 닫기") { closeTabs(paths) } }
+    }
+
+    /// 탭들을 닫는다. 보던 탭이 닫히면 남은 탭 가운데 가장 최근에 본 것을 보여 준다
+    private func closeTabs(_ paths: [String]) {
         tabs.removeAll { paths.contains($0.path) }
         recent.removeAll { paths.contains($0) }
         paths.forEach { modes[$0] = nil }
@@ -330,6 +336,17 @@ final class FileBrowser: ObservableObject {
         }
         guard let text = decode(data) else { return (stamp, .binary) }
         return (stamp, ["md", "markdown"].contains(ext) ? .markdown(text) : .code(text))
+    }
+
+    /// decode 의 반대: 원래 데이터와 같은 인코딩으로 바꾼다. 원래 파일이 없거나 비었으면 UTF-8. 그 인코딩으로 못 쓰면 nil
+    nonisolated static func encode(_ text: String, like old: Data?) -> Data? {
+        guard let d = old, !d.isEmpty else { return Data(text.utf8) }
+        if d.starts(with: [0xff, 0xfe]) { return text.data(using: .utf16LittleEndian).map { Data([0xff, 0xfe]) + $0 } }
+        if d.starts(with: [0xfe, 0xff]) { return text.data(using: .utf16BigEndian).map { Data([0xfe, 0xff]) + $0 } }
+        if d.starts(with: [0xef, 0xbb, 0xbf]) { return Data([0xef, 0xbb, 0xbf]) + Data(text.utf8) }
+        if String(data: d, encoding: .utf8) != nil { return Data(text.utf8) }
+        let cp949 = CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.dosKorean.rawValue))
+        return text.data(using: String.Encoding(rawValue: cp949), allowLossyConversion: false)
     }
 
     /// UTF-8 이 아니면 UTF-16(표시가 있을 때)·한글 완성형(CP949)으로 읽어 본다

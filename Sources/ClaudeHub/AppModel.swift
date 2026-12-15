@@ -941,6 +941,14 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
     }
 
     func close(_ tab: SessionTab) {
+        // 이 세션의 파일 탭에 저장하지 않은 파일이 있으면 먼저 묻는다
+        if CodeViewer.available, tab.files.tabs.contains(where: { CodeViewer.shared.dirty.contains($0.path) }) {
+            Task {
+                guard await CodeViewer.shared.confirmClose(tab.files.tabs.map(\.path), what: "세션 닫기") else { return }
+                close(tab)
+            }
+            return
+        }
         if tab.running {
             let alert = NSAlert()
             alert.messageText = "‘\(tab.displayName)’ 세션을 닫을까요?"
