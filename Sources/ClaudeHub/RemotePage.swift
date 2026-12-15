@@ -415,6 +415,10 @@ enum RemotePage {
     // iPad 의 사이드바 단축키와 같은 ⌃⌘S
     document.addEventListener('keydown', e => { if (e.ctrlKey && e.metaKey && e.code === 'KeyS') { e.preventDefault(); setSide(!document.body.classList.contains('side-off')); } });
     let ws = null, tabs = [], view = null, opening = null, retry = 0, own = false, zoom = 1;
+    // '여기에 맞추기' 를 켜 둔 상태. 켜 두면 세션을 옮겨도 보고 있는 세션을 이 화면에 맞춘다
+    // (맞춤 해제를 누르거나, 보고 있는 세션에 Mac 에서 입력하거나, 다른 기기가 가져가면 꺼진다)
+    let fitOn = sessionStorage.getItem('fitOn') === '1';
+    const setFitOn = on => { fitOn = on; on ? sessionStorage.setItem('fitOn', '1') : sessionStorage.removeItem('fitOn'); };
     // 사이드바 (앱과 같은 내용): 프로필·사용량·열린 세션·다른 터미널 세션·최근/전체 세션 개수
     let side = { profiles: [], tabs: [], ext: [], loaded: false, remaining: false, recentDays: 7 };
     let filter = localStorage.getItem('filter') || '';
@@ -858,6 +862,7 @@ enum RemotePage {
 
     // fresh: 직접 연 것인지. 끊겼다 다시 이어진 것이면 맞춰 둔 크기를 이어 간다
     function open(id, fresh = true) {
+      // 세션을 옮기면 서버가 이전 세션을 원래 크기로 돌려 놓는다. 맞춤을 켜 뒀으면 새 세션을 맞춘다
       if (fresh) { own = false; zoom = 1; fitButton(); }
       if (view !== id) git = null;
       view = id; browse = null; lines = new Map(); meta = null; $('screen').replaceChildren();
@@ -866,7 +871,6 @@ enum RemotePage {
       $('stat').hidden = true; statArts = ''; $('stat-arts').replaceChildren();
       send({ t: 'view', id });
       setPane(panes[id] || 'term');
-      if (own) sendFit(false);
     }
     function setPane(p) {
       pane = p; if (view) { panes[view] = p; localStorage.setItem('panes', JSON.stringify(panes)); }
@@ -877,7 +881,7 @@ enum RemotePage {
       send({ t: 'follow', id: p === 'conv' ? view : '' });
       if (p === 'conv') { $('wconv').replaceChildren(el('div', 'note', '읽는 중…')); }
       if (p === 'git') gitOpen();
-      if (p === 'term') scale();
+      if (p === 'term') { scale(); if (fitOn || own) sendFit(fitOn && !own); }
     }
     document.querySelectorAll('#panes button').forEach(b => b.onclick = () => setPane(b.dataset.p));
     function state() {
@@ -1105,14 +1109,16 @@ enum RemotePage {
     function fitted(m) {
       const lost = own && !m.own;
       own = m.own; scale(); fitButton();
-      if (lost && m.by) toast(m.by === 'Mac' ? 'Mac 에서 입력해 Mac 크기로 돌아갔어요.' : `‘${m.by}’ 화면에 맞춰졌어요.`);
+      // Mac 에서 입력했거나 다른 기기가 가져가면 맞춤을 끈다 (세션을 옮겨도 다시 맞추지 않음)
+      if (lost && m.by) { setFitOn(false); toast(m.by === 'Mac' ? 'Mac 에서 입력해 Mac 크기로 돌아갔어요.' : `‘${m.by}’ 화면에 맞춰졌어요.`); }
     }
     function fitButton() { $('fit').classList.toggle('on', own); $('fit').textContent = own ? '맞춤 해제' : '여기에 맞추기'; }
     function sendFit(take) {
-      if (!view || !ws || ws.readyState !== 1) return;
+      // 터미널이 가려져 있으면(대화·Git 화면) 크기를 잴 수 없어, 터미널로 돌아올 때 맞춘다
+      if (!view || !ws || ws.readyState !== 1 || $('term').hidden || !$('term').clientWidth) return;
       send({ t: 'fit', take, dark: webDark(), cols: Math.floor(($('term').clientWidth - 16) / charWidth()), rows: Math.floor(($('term').clientHeight - 16) / (font * 1.25)) });
     }
-    $('fit').onclick = () => own ? send({ t: 'fit' }) : sendFit(true);
+    $('fit').onclick = () => { if (own) { setFitOn(false); send({ t: 'fit' }); } else { setFitOn(true); sendFit(true); } };
     const bigger = d => {
       if (own) { font = Math.min(22, Math.max(8, font + d)); return applyFont(); }
       zoom = Math.min(4, Math.max(.5, zoom * (d > 0 ? 1.15 : 1 / 1.15))); scale();

@@ -100,6 +100,12 @@ enum Control {
                 win.setFrame(NSRect(x: screen.minX + 40, y: screen.maxY - h - 40, width: w, height: h), display: true)
             }
             report("resize \(list.count)")
+        case "termsize":
+            // 탭마다 터미널 칸 수와 웹 화면 모드 (원격 맞춤 확인용)
+            report("termsize " + model.tabs.map { t in
+                let d = t.terminal.terminalDimensions
+                return "\(t.id)=\(d.cols)x\(d.rows)" + (t.remoteDark.map { $0 ? "(dark)" : "(light)" } ?? "")
+            }.joined(separator: " "))
         case "gitop":
             // 세션 Git 탭에서 고른 저장소에 작업 (id=탭 id, do=status|hunk|discard|commit|fetch|pull|push|abort|continue,
             //  path= area=staged|unstaged hunk=번호 action=stage|unstage|discard, msg=커밋 메시지, mode=config|merge|rebase|ffOnly, remote=)
