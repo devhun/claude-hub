@@ -455,8 +455,16 @@ final class GitRepo: ObservableObject {
 
     /// diff 의 코드 블록 하나만 스테이지·스테이지 취소·되돌리기 한다.
     /// 고른 블록만으로 패치를 다시 만들어 git apply 로 넣는다 (Sourcetree 와 같은 방식)
-    func apply(_ d: ParsedDiff, hunk: Int, _ action: HunkAction) async {
-        guard let patch = d.patch(hunk: hunk) else { return }
+    /// lines: 블록 안에서 고른 줄만 (Sourcetree 의 줄 단위 스테이지)
+    func apply(_ d: ParsedDiff, hunk: Int, lines: Set<Int>? = nil, _ action: HunkAction) async {
+        let patch: Data?
+        do {
+            patch = try d.patch(hunk: hunk, lines: lines, reverse: action != .stage)
+        } catch {
+            message = "파일 끝에 줄바꿈이 없는 줄이 섞여 있어 고른 줄만 따로 적용할 수 없어요. 마지막 줄을 함께 고르거나 블록 전체로 하세요."
+            return
+        }
+        guard let patch else { return }
         let args: [String]
         switch action {
         case .stage: args = ["apply", "--cached", "--whitespace=nowarn", "-"]
@@ -705,6 +713,10 @@ struct DiffLine: Identifiable {
     let text: String
     /// 속한 코드 블록 번호 (머리글 줄은 nil)
     var hunk: Int?
+    /// 블록 안에서 몇 번째 줄인지 (블록 머리 다음 줄이 0). 줄 단위 스테이지에 쓴다
+    var pos: Int?
+    /// 고를 수 있는 줄 (추가·삭제)
+    var isChange: Bool { kind == .add || kind == .del }
 }
 
 struct ParsedDiff {
@@ -715,6 +727,11 @@ struct ParsedDiff {
     /// 패치를 다시 만들 때 쓰는 원본 바이트: 파일 머리글과 코드 블록들 (줄 끝 \n 포함)
     private var header = Data()
     private var hunks: [Data] = []
+    /// 블록마다 머리 줄을 뺀 본문 줄들 (줄 끝 \n 포함)과 시작 줄 번호
+    private var bodies: [[Data]] = []
+    private var starts: [(old: Int, new: Int)] = []
+    /// 새로 읽을 때마다 바뀐다 (고른 줄을 비우는 신호)
+    let stamp = UUID()
     private var files = 0
     /// 블록 단위로 나눠 적용할 수 없는 diff (새 파일·삭제·이름 변경·권한 변경·바이너리·충돌)
     private var whole = false
@@ -747,12 +764,14 @@ struct ParsedDiff {
                 inHunk = true
                 if s.hasPrefix("@@@") { whole = true }
                 hunks.append(bytes)
+                bodies.append([])
                 // @@ -12,5 +12,7 @@ 함수 이름
                 let parts = s.split(separator: " ")
                 if parts.count > 2 {
                     old = Int(parts[1].dropFirst().split(separator: ",").first ?? "") ?? 0
                     new = Int(parts[2].dropFirst().split(separator: ",").first ?? "") ?? 0
                 }
+                starts.append((old, new))
                 if lines.count < Self.maxLines { append(.hunk, nil, nil, s) }
                 continue
             }
@@ -768,6 +787,7 @@ struct ParsedDiff {
                 continue
             }
             hunks[hunks.count - 1] += bytes
+            bodies[bodies.count - 1].append(bytes)
             guard lines.count < Self.maxLines else { truncated = true; continue }
             let shown = s.replacingOccurrences(of: "\t", with: "    ")
             switch s.first {
@@ -781,7 +801,9 @@ struct ParsedDiff {
 
     private mutating func append(_ kind: DiffLine.Kind, _ old: Int?, _ new: Int?, _ text: String) {
         let h = kind == .hunk || !hunks.isEmpty ? hunks.count - 1 : nil
-        lines.append(DiffLine(id: lines.count, kind: kind, old: old, new: new, text: text, hunk: kind == .meta && h == nil ? nil : h))
+        let pos = kind == .hunk || h == nil ? nil : bodies[h!].count - 1
+        lines.append(DiffLine(id: lines.count, kind: kind, old: old, new: new, text: text,
+                              hunk: kind == .meta && h == nil ? nil : h, pos: pos))
         let w = text.unicodeScalars.reduce(0) { $0 + ($1.value >= 0x1100 ? 2 : 1) }
         columns = max(columns, w)
     }
@@ -789,26 +811,100 @@ struct ParsedDiff {
     /// 코드 블록마다 따로 스테이지할 수 있는지
     var splittable: Bool { files == 1 && !whole && !truncated && !hunks.isEmpty }
 
-    /// 블록 하나만 담은 패치 (git apply 로 넣을 수 있는 형태)
-    func patch(hunk i: Int) -> Data? {
+    /// 블록 하나만 담은 패치 (git apply 로 넣을 수 있는 형태).
+    /// lines 를 주면 그 줄(블록 안 위치)만 반영한 패치를 만든다. 고르지 않은 줄은
+    ///  - 그대로 적용(스테이지): 추가 줄은 빼고, 삭제 줄은 문맥 줄로 바꾼다
+    ///  - 거꾸로 적용(reverse: 스테이지 취소·되돌리기): 추가 줄은 문맥 줄로 바꾸고, 삭제 줄은 뺀다
+    /// 그리고 블록 머리의 줄 수를 다시 센다
+    struct NoNewlineError: Error {}
+
+    func patch(hunk i: Int, lines sel: Set<Int>? = nil, reverse: Bool = false) throws -> Data? {
         guard splittable, hunks.indices.contains(i) else { return nil }
-        return header + hunks[i]
+        guard let sel else { return header + hunks[i] }
+        var body = Data()
+        var oldN = 0, newN = 0, changed = false
+        func context(_ raw: Data) -> Data { Data([0x20]) + raw.dropFirst() }
+        // 줄과 그 뒤에 붙은 "\ No newline at end of file" 표시를 한 덩어리로 다룬다
+        var units: [(raw: Data, marker: Data?, pos: Int)] = []
+        for (k, raw) in bodies[i].enumerated() {
+            if raw.first == UInt8(ascii: "\\"), !units.isEmpty { units[units.count - 1].marker = raw } else { units.append((raw, nil, k)) }
+        }
+        func emit(_ u: (raw: Data, marker: Data?, pos: Int), as line: Data, old: Bool, new: Bool) {
+            body += line + (u.marker ?? Data())
+            if old { oldN += 1 }
+            if new { newN += 1 }
+        }
+        // 삭제 줄 묶음 + 추가 줄 묶음을 하나의 바뀐 덩어리로 보고 처리한다
+        var k = 0
+        while k < units.count {
+            let first = units[k].raw.first
+            guard first == UInt8(ascii: "-") || first == UInt8(ascii: "+") else {
+                emit(units[k], as: units[k].raw, old: true, new: true)
+                k += 1
+                continue
+            }
+            var dels: [(raw: Data, marker: Data?, pos: Int)] = [], adds: [(raw: Data, marker: Data?, pos: Int)] = []
+            while k < units.count, units[k].raw.first == UInt8(ascii: "-") { dels.append(units[k]); k += 1 }
+            while k < units.count, units[k].raw.first == UInt8(ascii: "+") { adds.append(units[k]); k += 1 }
+            if !reverse {
+                // 스테이지: 고르지 않은 삭제 줄은 남기고(문맥), 고르지 않은 추가 줄은 뺀다.
+                // 고른 추가 줄은 마지막으로 고른 삭제 줄 바로 뒤에 둔다 (줄 4 를 A 로 바꾸면 A 가 줄 4 자리에 오게)
+                let cut = (dels.lastIndex { sel.contains($0.pos) }).map { $0 + 1 } ?? 0
+                for d in dels[..<cut] {
+                    if sel.contains(d.pos) { emit(d, as: d.raw, old: true, new: false); changed = true }
+                    else { emit(d, as: context(d.raw), old: true, new: true) }
+                }
+                for a in adds where sel.contains(a.pos) { emit(a, as: a.raw, old: false, new: true); changed = true }
+                for d in dels[cut...] { emit(d, as: context(d.raw), old: true, new: true) }
+            } else {
+                // 스테이지 취소·되돌리기: 고르지 않은 추가 줄은 남기고(문맥), 고르지 않은 삭제 줄은 뺀다
+                for d in dels where sel.contains(d.pos) { emit(d, as: d.raw, old: true, new: false); changed = true }
+                for a in adds {
+                    if sel.contains(a.pos) { emit(a, as: a.raw, old: false, new: true); changed = true }
+                    else { emit(a, as: context(a.raw), old: true, new: true) }
+                }
+            }
+        }
+        guard changed else { return nil }
+        // "파일 끝 줄바꿈 없음" 표시는 옛 파일(삭제·문맥 줄) 또는 새 파일(추가·문맥 줄)의 마지막 줄에만 붙을 수 있다.
+        // 그 뒤에 같은 쪽 줄이 또 오면 git 이 줄을 이어 붙여 내용이 깨지므로 막는다
+        let kinds = body.split(separator: 0x0A).map { $0.first ?? 0x20 }
+        let minus = UInt8(ascii: "-"), plus = UInt8(ascii: "+"), mark = UInt8(ascii: "\\")
+        for (m, k) in kinds.enumerated() where k == mark && m > 0 {
+            let t = kinds[m - 1]
+            let rest = kinds[(m + 1)...].filter { $0 != mark }
+            let broken = t == minus ? rest.contains { $0 != plus } : t == plus ? rest.contains { $0 != minus } : !rest.isEmpty
+            if broken { throw NoNewlineError() }
+        }
+        let head = "@@ -\(starts[i].old),\(oldN) +\(starts[i].new),\(newN) @@\n"
+        return header + Data(head.utf8) + body
     }
 }
 
-/// diff 의 코드 블록 머리 줄에 붙는 단추 (스테이지·스테이지 취소·되돌리기)
+/// diff 의 코드 블록 머리 줄에 붙는 단추 (스테이지·스테이지 취소·되돌리기).
+/// run(블록 번호, 할 일, 고른 줄의 블록 안 위치 — 없으면 블록 전체)
 struct HunkActions {
     let area: GitChange.Area
-    let run: (Int, GitRepo.HunkAction) -> Void
+    let run: (Int, GitRepo.HunkAction, Set<Int>?) -> Void
 }
 
 struct DiffView: View {
     let diff: ParsedDiff
     let placeholder: String
     var actions: HunkActions? = nil
+    /// 고른 줄 (DiffLine.id). 한 블록 안에서만 고른다
+    @State private var selected: Set<Int> = []
+    /// ⇧클릭·끌기의 기준 줄
+    @State private var anchor: Int?
+    @State private var dragStart: Int?
 
     private static let charWidth: CGFloat = 7.3
     private static let gutter: CGFloat = 44
+
+    /// 줄을 골라 스테이지할 수 있는 화면인지 (변경 탭의 블록으로 나눌 수 있는 diff)
+    private var selectable: Bool { actions != nil && diff.splittable && actions?.area != .untracked }
+
+    private func height(_ l: DiffLine) -> CGFloat { l.kind == .hunk && selectable ? 24 : 18 }
 
     var body: some View {
         if diff.lines.isEmpty {
@@ -819,28 +915,104 @@ struct DiffView: View {
             GeometryReader { geo in
                 let width = max(geo.size.width, Self.gutter * 2 + 16 + CGFloat(diff.columns) * Self.charWidth)
                 ScrollView([.vertical, .horizontal]) {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(diff.lines) { line in
-                            row(line).frame(width: width, alignment: .leading)
-                        }
-                        if diff.truncated {
-                            Text("너무 길어서 앞 \(ParsedDiff.maxLines)줄만 보여요")
-                                .foregroundStyle(.secondary)
-                                .padding(8)
-                        }
-                    }
-                    .textSelection(.enabled)
-                    // 내용이 짧아도 위에서부터 보이게 (두 방향 스크롤은 작은 내용을 가운데 둔다)
-                    .frame(minWidth: geo.size.width, minHeight: geo.size.height, alignment: .topLeading)
+                    content(width)
+                        // 내용이 짧아도 위에서부터 보이게 (두 방향 스크롤은 작은 내용을 가운데 둔다)
+                        .frame(minWidth: geo.size.width, minHeight: geo.size.height, alignment: .topLeading)
                 }
             }
             .font(.system(size: 12, design: .monospaced))
+            .onChange(of: diff.stamp) { _ in
+                selected = []
+                anchor = nil
+            }
         }
     }
 
+    @ViewBuilder
+    private func content(_ width: CGFloat) -> some View {
+        let stack = LazyVStack(alignment: .leading, spacing: 0) {
+            ForEach(diff.lines) { line in
+                row(line).frame(width: width, alignment: .leading)
+            }
+            if diff.truncated {
+                Text("너무 길어서 앞 \(ParsedDiff.maxLines)줄만 보여요")
+                    .foregroundStyle(.secondary)
+                    .padding(8)
+            }
+        }
+        if selectable {
+            // 줄 단위로 고른다 (글자 선택 대신). 끌면 그 사이의 추가·삭제 줄을 고른다
+            stack
+                .coordinateSpace(name: "diff")
+                .gesture(DragGesture(minimumDistance: 4, coordinateSpace: .named("diff"))
+                    .onChanged { v in drag(from: v.startLocation.y, to: v.location.y) }
+                    .onEnded { _ in dragStart = nil })
+        } else {
+            stack.textSelection(.enabled)
+        }
+    }
+
+    // MARK: 줄 고르기
+
+    /// 세로 위치의 줄 (줄 높이가 정해져 있어 위에서부터 더해 찾는다)
+    private func line(at y: CGFloat) -> DiffLine? {
+        var top: CGFloat = 0
+        for l in diff.lines {
+            let h = height(l)
+            if y < top + h { return l }
+            top += h
+        }
+        return nil
+    }
+
+    private func drag(from y0: CGFloat, to y1: CGFloat) {
+        guard let start = dragStart.flatMap({ id in diff.lines.first { $0.id == id } }) ?? line(at: y0) else { return }
+        if dragStart == nil {
+            dragStart = start.id
+            anchor = start.id
+        }
+        guard let h = start.hunk, let end = line(at: y1) ?? diff.lines.last else { return }
+        let range = min(start.id, end.id)...max(start.id, end.id)
+        selected = Set(diff.lines[range].filter { $0.isChange && $0.hunk == h }.map(\.id))
+    }
+
+    /// 클릭: 한 줄 고르기 (다시 누르면 해제) · ⌘클릭: 더하거나 빼기 · ⇧클릭: 기준 줄부터 범위
+    private func click(_ l: DiffLine) {
+        guard l.isChange else {
+            selected = []
+            return
+        }
+        let mods = NSEvent.modifierFlags
+        let sameHunk = selected.allSatisfy { id in diff.lines[id].hunk == l.hunk }
+        if mods.contains(.shift), let a = anchor, diff.lines[a].hunk == l.hunk {
+            let range = min(a, l.id)...max(a, l.id)
+            selected = Set(diff.lines[range].filter { $0.isChange && $0.hunk == l.hunk }.map(\.id))
+            return
+        }
+        if mods.contains(.command), sameHunk {
+            if selected.contains(l.id) { selected.remove(l.id) } else { selected.insert(l.id) }
+        } else {
+            selected = selected == [l.id] ? [] : [l.id]
+        }
+        anchor = l.id
+    }
+
+    /// 이 블록에서 고른 줄의 블록 안 위치 (고른 게 없으면 nil = 블록 전체)
+    private func picked(_ h: Int) -> Set<Int>? {
+        let p = Set(selected.compactMap { id in diff.lines[id].hunk == h ? diff.lines[id].pos : nil })
+        return p.isEmpty ? nil : p
+    }
+
+    private func copySelected() {
+        let text = diff.lines.filter { selected.contains($0.id) }.map(\.text).joined(separator: "\n")
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
     private func row(_ l: DiffLine) -> some View {
-        HStack(spacing: 0) {
-            if l.kind == .hunk, let a = actions, diff.splittable, let h = l.hunk {
+        let on = selected.contains(l.id)
+        return HStack(spacing: 0) {
+            if l.kind == .hunk, let a = actions, selectable, let h = l.hunk {
                 // 블록 머리 줄의 줄 번호 칸에 단추를 둔다 (가로로 길게 스크롤해도 왼쪽에 보이게)
                 hunkButtons(a, h).fixedSize().frame(minWidth: Self.gutter * 2, alignment: .leading)
             } else {
@@ -858,18 +1030,47 @@ struct DiffView: View {
                 .padding(.leading, 10)
             Spacer(minLength: 0)
         }
-        .frame(height: l.kind == .hunk && actions != nil && diff.splittable ? 24 : 18)
+        .frame(height: height(l))
         .background(background(l.kind))
+        .background(alignment: .leading) {
+            if on {
+                // 고른 줄: 진하게 칠하고 왼쪽에 막대
+                ZStack(alignment: .leading) {
+                    Color.accentColor.opacity(0.28)
+                    Color.accentColor.frame(width: 3)
+                }
+            }
+        }
+        .contentShape(Rectangle())
+        .modifier(SelectableRow(enabled: selectable && l.kind != .hunk) { click(l) })
+        .contextMenu {
+            if selectable, on, let h = l.hunk, let a = actions {
+                let p = picked(h)
+                if a.area == .staged {
+                    Button("고른 줄 \(selected.count)개 스테이지 취소") { a.run(h, .unstage, p) }
+                } else {
+                    Button("고른 줄 \(selected.count)개 스테이지") { a.run(h, .stage, p) }
+                    Button("고른 줄 \(selected.count)개 되돌리기…") { a.run(h, .discard, p) }
+                }
+                Divider()
+                Button("고른 줄 복사") { copySelected() }
+            }
+        }
     }
 
     @ViewBuilder
     private func hunkButtons(_ a: HunkActions, _ h: Int) -> some View {
+        let p = picked(h)
+        let n = p.map { "줄 \($0.count)개 " } ?? ""
         HStack(spacing: 4) {
             if a.area == .staged {
-                hunkButton("minus", "블록 내리기", "이 코드 블록만 스테이지 취소") { a.run(h, .unstage) }
+                hunkButton("minus", p == nil ? "블록 내리기" : n + "내리기",
+                           p == nil ? "이 코드 블록만 스테이지 취소" : "고른 줄만 스테이지 취소") { a.run(h, .unstage, p) }
             } else if a.area == .unstaged {
-                hunkButton("plus", "스테이지", "이 코드 블록만 스테이지") { a.run(h, .stage) }
-                hunkButton("arrow.uturn.backward", nil, "이 코드 블록의 변경 버리기") { a.run(h, .discard) }
+                hunkButton("plus", n + "스테이지", p == nil ? "이 코드 블록만 스테이지" : "고른 줄만 스테이지") { a.run(h, .stage, p) }
+                hunkButton("arrow.uturn.backward", nil, p == nil ? "이 코드 블록의 변경 버리기" : "고른 줄의 변경 버리기") {
+                    a.run(h, .discard, p)
+                }
             }
         }
         .padding(.leading, 4)
@@ -897,6 +1098,16 @@ struct DiffView: View {
         case .meta: return Color.gray.opacity(0.10)
         case .ctx: return .clear
         }
+    }
+}
+
+/// 줄 고르기용 클릭 (고를 수 없는 화면에서는 아무것도 붙이지 않아 글자 선택을 막지 않는다)
+private struct SelectableRow: ViewModifier {
+    let enabled: Bool
+    let action: () -> Void
+    func body(content: Content) -> some View {
+        // 버튼으로 받아야 끌기(범위 선택) 제스처와 겹쳐도 클릭이 바로 들어온다
+        if enabled { Button(action: action) { content }.buttonStyle(.plain) } else { content }
     }
 }
 
@@ -1230,13 +1441,15 @@ private struct GitChangesView: View {
         } right: {
             DiffView(diff: diff, placeholder: repo.changes.isEmpty ? "" : "왼쪽에서 파일을 고르면 변경 내용을 보여 줘요",
                      actions: selected.map { c in
-                         HunkActions(area: c.area) { h, action in
+                         HunkActions(area: c.area) { h, action, lines in
+                             let d = diff
                              if action == .discard {
-                                 confirm = DiscardRequest(title: "이 코드 블록의 변경을 버릴까요?", detail: c.path) {
-                                     Task { await repo.apply(diff, hunk: h, .discard) }
+                                 let what = lines.map { "고른 줄 \($0.count)개의" } ?? "이 코드 블록의"
+                                 confirm = DiscardRequest(title: "\(what) 변경을 버릴까요?", detail: c.path) {
+                                     Task { await repo.apply(d, hunk: h, lines: lines, .discard) }
                                  }
                              } else {
-                                 Task { await repo.apply(diff, hunk: h, action) }
+                                 Task { await repo.apply(d, hunk: h, lines: lines, action) }
                              }
                          }
                      })

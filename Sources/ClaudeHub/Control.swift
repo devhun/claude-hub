@@ -114,7 +114,9 @@ enum Control {
                     guard let c = repo.changes.first(where: { $0.path == info["path"] && $0.area == area }) else { break }
                     let d = ParsedDiff(await repo.rawDiff(c))
                     let action: GitRepo.HunkAction = info["action"] == "unstage" ? .unstage : info["action"] == "discard" ? .discard : .stage
-                    await repo.apply(d, hunk: Int(info["hunk"] ?? "0") ?? 0, action)
+                    // lines=블록 안 위치 (0 부터, 쉼표로 구분). 없으면 블록 전체
+                    let lines = info["lines"].map { Set($0.split(separator: ",").compactMap { Int($0) }) }
+                    await repo.apply(d, hunk: Int(info["hunk"] ?? "0") ?? 0, lines: lines, action)
                 case "discard":
                     await repo.discard(repo.changes.filter { $0.path == info["path"] && $0.area != .staged })
                 case "commit":
