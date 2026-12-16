@@ -64,6 +64,8 @@ cp Resources/dmg-background.tiff "$APP/Contents/Resources/dmg-background.tiff"
 cp -R Resources/editor "$APP/Contents/Resources/editor"
 # 파일 탭의 Markdown 보기 (markdown-it·GitHub CSS. 버전 올리기: Scripts/update-markdown.sh)
 cp -R Resources/markdown "$APP/Contents/Resources/markdown"
+# 원격 웹의 홈 화면 아이콘 (다시 만들기: Scripts/web-icons.swift)
+cp -R Resources/web "$APP/Contents/Resources/web"
 codesign --force --sign - --identifier kr.huns.claudehub "$APP"
 lipo -info "$APP/Contents/MacOS/ClaudeHub"
 echo "빌드 완료: $APP ($(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist"))"

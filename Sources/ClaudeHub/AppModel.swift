@@ -1152,8 +1152,9 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
 
         if event == "UserPromptSubmit", let p = info["prompt"] { tab.lastPrompt = p }
 
-        // 지금 보고 있는 탭이면 알리지 않는다
-        let watching = NSApp.isActive && selectedId == tab.id
+        // 지금 보고 있는 탭이면 알리지 않는다. 앱이 앞에 있어도 Mac 을 한동안 쓰지 않았거나 화면이 잠겼으면 자리에 없는 것으로 본다
+        // (폰으로 보는 동안 Mac 에 이 탭이 띄워져 있다고 푸시가 빠지지 않게)
+        let watching = NSApp.isActive && selectedId == tab.id && !Self.macAway
         // 보지 않는 사이 작업을 마쳤으면 독 배지에 센다. 다시 일을 시작하면 지운다
         switch event {
         case "Stop" where !watching: tab.unread = true
@@ -1166,9 +1167,12 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
         case "Stop" where notifyDone:
             Notifier.shared.post(title: "✅ 작업 완료 · \(tab.displayName)", subtitle: promptLine(tab),
                                  body: info["reply"].flatMap(replyPreview).map { "🤖 " + $0 } ?? "📁 " + shortPath(tab.cwd), tabId: tab.id)
+            // 웹 푸시는 잠금 화면에 보이므로 요청·답변 내용은 넣지 않는다
+            RemoteHub.shared.notify("done", tab: tab, title: "✅ 작업 완료 · \(tab.displayName)", body: "작업을 마쳤어요.")
         case "StopFailure" where notifyDone:
             Notifier.shared.post(title: "❌ 작업 실패 · \(tab.displayName)", subtitle: promptLine(tab),
                                  body: "📁 " + shortPath(tab.cwd), tabId: tab.id)
+            RemoteHub.shared.notify("failed", tab: tab, title: "❌ 작업 실패 · \(tab.displayName)", body: "작업이 실패했어요.")
         case "PermissionRequest" where notifyWaiting,
              "Notification" where notifyWaiting && info["notificationType"] != "idle_prompt":
             // PermissionRequest 와 Notification(permission_prompt) 이 연달아 오므로 한 번만 알린다
@@ -1177,6 +1181,7 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
             Notifier.shared.post(
                 title: "✋ 입력 필요 · \(tab.displayName)", subtitle: promptLine(tab),
                 body: "🔐 " + (info["message"] ?? "응답을 기다리고 있어요"), tabId: tab.id)
+            RemoteHub.shared.notify("waiting", tab: tab, title: "✋ 입력 필요 · \(tab.displayName)", body: "🔐 " + (info["message"] ?? "응답을 기다리고 있어요"))
         default:
             break
         }
@@ -1424,6 +1429,13 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
     /// 확인 없이 끈다 (업데이트 설치처럼 이미 따로 확인받은 경우)
     var forceQuit = false
     private var powerObserver: NSObjectProtocol?
+
+    /// Mac 앞에 사람이 없는 것 같은지: 2분 넘게 키보드·마우스 입력이 없거나 화면이 잠겼다
+    static var macAway: Bool {
+        let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
+        let locked = (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool ?? false
+        return idle > 120 || locked
+    }
 
     /// 종료 요청 때 작업 중인 세션이 있으면 물어본다. 지금 끄면 true
     func confirmQuitWithBusySessions() -> Bool {

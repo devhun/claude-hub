@@ -330,6 +330,18 @@ enum Control {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                 self.report("click \(hitName)")
             }
+        case "push":
+            // do=selftest: RFC 8291 시험 값으로 암호화 확인 / do=notify id=탭 kind=waiting|done|failed: 알림을 켠 기기로 보내기
+            switch info["do"] {
+            case "selftest": report("push selftest \(RemotePush.selfTest() ? "ok" : "fail")")
+            case "notify":
+                guard let t = model.tabs.first(where: { $0.id == info["id"] }) else { report("push 탭 없음"); break }
+                let kind = info["kind"] ?? "waiting"
+                RemoteHub.shared.notify(kind, tab: t, title: (kind == "done" ? "✅ 작업 완료 · " : "✋ 입력 필요 · ") + t.displayName,
+                                        body: kind == "done" ? "작업을 마쳤어요." : "🔐 Claude needs your permission to use Bash")
+                report("push notify \(kind) \(t.id) devices=\(RemoteHub.shared.devices.filter { $0.push != nil }.count)")
+            default: report("push ?")
+            }
         case "lab":
             // 설정 창 실험실의 원격 접속 (on=1|0)
             model.setRemoteLab(info["on"] == "1")

@@ -269,11 +269,11 @@ struct RemoteWindow: View {
 
     private var devices: some View {
         Section {
-            ForEach(hub.devices) { d in DeviceRow(device: d, online: hub.online.contains(d.id)) }
+            ForEach(hub.devices) { d in DeviceRow(device: d, online: hub.online.contains(d.id), pushError: hub.pushError[d.id]) }
         } header: {
             Text("등록한 기기")
         } footer: {
-            SettingFooter("30일 동안 접속하지 않거나 등록한 지 180일이 지나면 다시 등록해야 해요.")
+            SettingFooter("30일 동안 접속하지 않으면 다시 등록해야 해요. http 주소로 쓰는 기기는 등록한 지 180일이 지나도 다시 등록해요. 잃어버린 기기는 여기서 삭제하세요.")
         }
     }
 
@@ -291,6 +291,8 @@ struct RemoteWindow: View {
 private struct DeviceRow: View {
     let device: RemoteHub.Device
     let online: Bool
+    /// 마지막 푸시 알림이 실패한 이유
+    let pushError: String?
     /// 고치는 중인 이름 (nil 이면 보기만)
     @State private var draft: String?
     @FocusState private var focused: Bool
@@ -312,6 +314,15 @@ private struct DeviceRow: View {
                 if !detail.isEmpty { Text(detail).font(.caption).foregroundStyle(.secondary).textSelection(.enabled) }
                 Text(device.created.formatted(date: .abbreviated, time: .omitted) + " 등록 · 마지막 접속 " + device.lastSeen.formatted(date: .abbreviated, time: .shortened))
                     .font(.caption).foregroundStyle(.secondary)
+                if device.push == nil, let note = device.pushNote {
+                    Label("알림 켜기 실패 · " + note, systemImage: "bell.slash")
+                        .font(.caption).foregroundStyle(.orange).lineLimit(2).textSelection(.enabled)
+                }
+                if device.push != nil {
+                    Label(pushError.map { "알림 받는 중 · 마지막 전송 실패: " + $0 } ?? "알림 받는 중", systemImage: "bell.fill")
+                        .font(.caption).foregroundStyle(pushError == nil ? SwiftUI.Color.secondary : .orange)
+                        .lineLimit(2)
+                }
             }
             Spacer()
             if draft != nil {

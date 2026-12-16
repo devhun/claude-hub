@@ -1,6 +1,69 @@
 /// 원격 접속(실험실) 웹 화면. 글은 모두 textContent 로만 넣는다 (세션 이름·터미널 출력에 HTML 이 있어도 실행되지 않게)
 enum RemotePage {
-    static let manifest = ##"{"name":"Claude Hub","short_name":"Claude Hub","start_url":"%BASE%/","display":"standalone","background_color":"#1c1c1f","theme_color":"#1c1c1f"}"##
+    static let manifest = ##"{"name":"Claude Hub","short_name":"Claude Hub","id":"%BASE%/","start_url":"%BASE%/","scope":"%BASE%/","display":"standalone","background_color":"#1c1c1f","theme_color":"#1c1c1f","icons":[{"src":"%BASE%/icon-192.png","sizes":"192x192","type":"image/png"},{"src":"%BASE%/icon-512.png","sizes":"512x512","type":"image/png"}]}"##
+    // maskable 아이콘은 넣지 않는다: 삼성 인터넷이 그 아이콘(꽉 찬 정사각형)을 시작 화면에 그대로 써서 네모나게 나온다
+
+    /// 서비스 워커: 푸시를 받아 알림을 띄우고, 누르면 그 세션을 연다.
+    /// Mac 에 닿지 못하면(Tailscale 꺼짐·Mac 잠자기) 브라우저 오류 대신 안내 화면을 보여 주고, 다시 시도하면 가려던 세션으로 간다.
+    /// 화면은 저장해 두지 않는다 (늘 Mac 에서 받는다)
+    static let serviceWorker = #"""
+    const OFFLINE = `<!doctype html><html lang="ko"><head><meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="theme-color" content="#1c1c1f"><title>Claude Hub</title>
+    <style>
+    :root { color-scheme: light dark; }
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; font: 16px/1.5 -apple-system, system-ui, sans-serif;
+           background: #1c1c1f; color: #eee; padding: env(safe-area-inset-top) 24px env(safe-area-inset-bottom); box-sizing: border-box; }
+    @media (prefers-color-scheme: light) { body { background: #f5f5f7; color: #1d1d1f; } li { color: #555 !important; } }
+    main { max-width: 360px; text-align: center; }
+    h1 { font-size: 20px; margin: 0 0 8px; }
+    ul { text-align: left; padding-left: 20px; margin: 16px 0 24px; } li { color: #aaa; margin: 4px 0; }
+    button { font: inherit; font-weight: 600; border: 0; border-radius: 10px; padding: 12px 28px; background: #d9683f; color: #fff; }
+    small { display: block; margin-top: 14px; color: #888; }
+    </style></head><body><main>
+    <h1>Mac 에 연결할 수 없어요</h1>
+    <div>연결되면 보려던 세션으로 바로 들어가요.</div>
+    <ul><li>폰의 Tailscale 이 켜져 있는지</li><li>Mac 이 잠자기 상태가 아닌지</li><li>Mac 에서 Claude Hub 가 켜져 있는지</li></ul>
+    <button onclick="location.reload()">다시 시도</button>
+    <small>이 화면은 기기에 저장해 둔 안내예요.</small>
+    </main><script>
+    navigator.serviceWorker.addEventListener('message', e => { if (e.data && e.data.open) { location.hash = 's=' + e.data.open; location.reload(); } });
+    </script></body></html>`;
+
+    self.addEventListener('install', () => self.skipWaiting());
+    self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));
+
+    // 화면 이동만 받는다. 10초 안에 Mac 에 닿지 못하면 안내 화면
+    self.addEventListener('fetch', e => {
+      if (e.request.mode !== 'navigate') return;
+      e.respondWith(Promise.race([
+        fetch(e.request),
+        new Promise((_, no) => setTimeout(() => no(new Error('timeout')), 10000)),
+      ]).catch(() => new Response(OFFLINE, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } })));
+    });
+
+    self.addEventListener('push', e => {
+      let d = {};
+      try { d = e.data ? e.data.json() : {}; } catch {}
+      e.waitUntil(self.registration.showNotification(d.title || 'Claude Hub', {
+        body: d.body || '', tag: d.tag || undefined, renotify: !!d.tag,
+        icon: self.registration.scope + 'icon-192.png', data: { url: d.url || '' },
+      }));
+    });
+
+    // 알림을 누르면: 열린 화면이 있으면 그 화면에서 세션을 열고, 없으면 세션 주소로 새로 연다
+    self.addEventListener('notificationclick', e => {
+      e.notification.close();
+      const hash = (e.notification.data && e.notification.data.url) || '';
+      const id = hash.startsWith('s=') ? hash.slice(2) : '';
+      e.waitUntil((async () => {
+        const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+        const win = wins.find(c => c.url.startsWith(self.registration.scope));
+        if (win) { await win.focus(); if (id) win.postMessage({ open: id }); return; }
+        await self.clients.openWindow(self.registration.scope + (hash ? '#' + hash : ''));
+      })());
+    });
+    """#
 
     static let html = #"""
     <!doctype html>
@@ -11,6 +74,9 @@ enum RemotePage {
     <meta name="theme-color" content="#1c1c1f">
     <title>Claude Hub</title>
     <link rel="manifest" href="%BASE%/manifest.webmanifest">
+    <link rel="apple-touch-icon" href="%BASE%/apple-touch-icon.png">
+    <meta name="apple-mobile-web-app-title" content="Claude Hub">
+    %SPLASH%
     <link rel="stylesheet" href="%BASE%/app.css">
     <script src="%BASE%/theme.js"></script>
     </head>
@@ -23,6 +89,16 @@ enum RemotePage {
       <button id="pair-go" class="primary">이 기기 등록</button>
       <div id="pair-number" aria-live="polite"></div>
     </main>
+    <main id="install" hidden>
+      <img id="install-icon" src="%BASE%/icon-192.png" alt="">
+      <h1>Claude Hub</h1>
+      <p><b>폰에서는 설치한 앱으로 써요</b></p>
+      <p id="install-text"></p>
+      <button id="install-go" class="primary" hidden>앱 설치</button>
+      <small id="install-note"></small>
+      <button id="install-perm" hidden>알림 먼저 허용하기</button>
+      <small id="install-perm-note" hidden>웹앱에서 알림 허용 창이 안 뜰 때, 여기서 허용해 두면 웹앱에서 바로 켤 수 있어요.</small>
+    </main>
     <div id="app" hidden>
       <nav id="side">
         <header><button class="sidet" aria-label="사이드 메뉴 접기·펴기" title="사이드 메뉴 접기·펴기 (⌃⌘S)"></button><b>Claude Hub</b><span id="conn"></span><button id="theme" aria-label="화면 모드"></button></header>
@@ -30,6 +106,7 @@ enum RemotePage {
         <div id="top"></div>
         <input id="find" type="search" placeholder="세션 찾기" aria-label="세션 찾기">
         <div id="lists"></div>
+        <div id="push"></div>
       </nav>
       <section id="work">
         <header>
@@ -115,8 +192,10 @@ enum RemotePage {
     button.primary { background:var(--blue); color:#fff; }
     button.on { background:var(--on); }
     :focus-visible { outline:2px solid var(--blue); outline-offset:-2px; }
-    #pair { max-width:360px; margin:15vh auto 0; padding:24px; display:flex; flex-direction:column; gap:14px; text-align:center; }
-    #pair h1 { margin:0; } #pair p { margin:0; color:var(--dim); }
+    #pair, #install { max-width:360px; margin:15vh auto 0; padding:24px; display:flex; flex-direction:column; gap:14px; text-align:center; }
+    #pair h1, #install h1 { margin:0; } #pair p, #install p { margin:0; color:var(--dim); } #install b { color:var(--text); }
+    #install small { color:var(--dim); }
+    #install-icon { width:96px; height:96px; align-self:center; }
     #pair-code { font:600 26px ui-monospace, monospace; letter-spacing:3px; text-align:center; }
     #pair-number { font:700 52px ui-monospace, monospace; letter-spacing:6px; }
     #app { display:grid; grid-template-columns:300px 1fr; position:relative; top:var(--top, 0px); height:var(--vh, 100dvh); padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
@@ -126,6 +205,11 @@ enum RemotePage {
     #theme { padding:3px 9px; font-size:12px; }
     #find { margin:6px 12px; }
     #lists { overflow-y:auto; flex:1; padding:0 8px 16px; }
+    #push { border-top:1px solid var(--line); padding:10px 14px max(12px, env(safe-area-inset-bottom)); font-size:13px; color:var(--dim); display:flex; flex-direction:column; gap:6px; }
+    #push:empty { display:none; }
+    #push b, #push .on { color:var(--text); }
+    #push .row { display:flex; gap:6px; }
+    #push button { padding:6px 12px; }
     #lists h2 { font-size:12px; color:var(--dim); margin:14px 6px 4px; font-weight:600; display:flex; justify-content:space-between; }
     #chips { display:flex; gap:6px; overflow-x:auto; padding:2px 12px 6px; scrollbar-width:none; }
     #chips button { padding:4px 11px; border-radius:14px; font-size:13px; flex:none; }
@@ -183,6 +267,9 @@ enum RemotePage {
     #lists, #blist, .conv, #grepos, #gbody { overscroll-behavior:contain; }
     #chips, #keys, #stat-items { touch-action:pan-x pinch-zoom; }
     #term.alt { touch-action:pan-x pinch-zoom; }  /* 세로로 끄는 것은 직접 처리한다 */
+    /* 설치한 앱(PWA)은 두 손가락 확대를 막는다 (브라우저 탭은 그대로 확대할 수 있다) */
+    html.app, html.app * { touch-action:pan-x pan-y; }
+    html.app #chips, html.app #keys, html.app #stat-items, html.app #term.alt { touch-action:pan-x; }
     #screen { font-family:"SF Mono", Menlo, "Roboto Mono", "Noto Sans Mono", ui-monospace, monospace; line-height:1.25; width:max-content; min-width:100%; font-variant-ligatures:none; }
     #screen > div { white-space:pre; height:1.25em; overflow:hidden; }
     #screen i { font-style:normal; display:inline-block; height:1.25em; vertical-align:top; text-align:center; overflow:visible; }
@@ -201,7 +288,7 @@ enum RemotePage {
     #keys { display:flex; gap:6px; overflow-x:auto; padding:6px 10px; border-top:1px solid var(--line); scrollbar-width:none; }
     #keys button { padding:7px 12px; font-size:14px; flex:none; min-width:42px; }
     #form { display:flex; gap:8px; padding:2px 10px 10px; align-items:flex-end; }
-    #input { flex:1; resize:none; max-height:140px; font-size:16px; min-width:0; }
+    #input { flex:1; resize:none; font-size:16px; line-height:1.35; max-height:calc(3 * 1.35em + 16px); overflow-y:auto; min-width:0; }
     /* 최근·전체 세션 화면: 왼쪽 목록, 오른쪽 대화 (앱과 같은 배치) */
     #browse { display:none; grid-template-columns:minmax(240px, 30%) 1fr; min-width:0; min-height:0; }
     .browsing #browse { display:grid; } .browsing #none { display:none; }
@@ -480,9 +567,11 @@ enum RemotePage {
       if (r.status === 401) return showPair(null);
       if (!r.ok) return again();
       $('app').hidden = false;
+      pushState();
       ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + BASE + '/ws');
       ws.onopen = () => {
         retry = 0; $('conn').textContent = '연결됨';
+        ws.send(JSON.stringify({ t: 'vis', on: !document.hidden }));
         if (view) open(view, false);
         else if (browse && browse.single) send({ t: 'conv', id: browse.sel });
         else if (browse) { requestList(); if (browse.sel) send({ t: 'conv', id: browse.sel }); }
@@ -527,6 +616,8 @@ enum RemotePage {
       side = m; tabs = m.tabs;
       if (filter && !prof(filter)) filter = '';
       drawSide(); state();
+      // 알림을 눌러 열었으면 그 세션으로 간다
+      if (goto && tabs.length) { const id = goto; goto = null; goSession(id); }
       // 열어 둔 최근·전체 목록은 개수가 바뀌면 다시 받는다
       const now = browse && prof(browse.profile);
       if (browse && !browse.single && before && now && (before.recent !== now.recent || before.all !== now.all)) requestList();
@@ -865,7 +956,7 @@ enum RemotePage {
       // 세션을 옮기면 서버가 이전 세션을 원래 크기로 돌려 놓는다. 맞춤을 켜 뒀으면 새 세션을 맞춘다
       if (fresh) { own = false; zoom = 1; fitButton(); }
       if (view !== id) git = null;
-      view = id; browse = null; lines = new Map(); meta = null; $('screen').replaceChildren();
+      view = id; browse = null; lines = new Map(); meta = null; $('screen').replaceChildren(); keepAwake();
       document.body.classList.remove('single', 'reading');
       mode('term'); drawSide(); state();
       $('stat').hidden = true; statArts = ''; $('stat-arts').replaceChildren();
@@ -1113,10 +1204,18 @@ enum RemotePage {
       if (lost && m.by) { setFitOn(false); toast(m.by === 'Mac' ? 'Mac 에서 입력해 Mac 크기로 돌아갔어요.' : `‘${m.by}’ 화면에 맞춰졌어요.`); }
     }
     function fitButton() { $('fit').classList.toggle('on', own); $('fit').textContent = own ? '맞춤 해제' : '여기에 맞추기'; }
+    // 이 화면에 맞춰 둔 터미널은 칸 높이가 바뀌면(화면 키보드, 입력칸이 늘고 줆) 줄 수를 다시 맞춘다
+    let fitH = 0, fitTimer;
+    if (window.ResizeObserver) new ResizeObserver(() => {
+      const h = $('term').clientHeight;
+      if (!own || !h || Math.abs(h - fitH) < font * 1.25) return;
+      clearTimeout(fitTimer); fitTimer = setTimeout(() => sendFit(false), 300);
+    }).observe($('term'));
     function sendFit(take) {
       // 터미널이 가려져 있으면(대화·Git 화면) 크기를 잴 수 없어, 터미널로 돌아올 때 맞춘다
       if (!view || !ws || ws.readyState !== 1 || $('term').hidden || !$('term').clientWidth) return;
-      send({ t: 'fit', take, dark: webDark(), cols: Math.floor(($('term').clientWidth - 16) / charWidth()), rows: Math.floor(($('term').clientHeight - 16) / (font * 1.25)) });
+      fitH = $('term').clientHeight;
+      send({ t: 'fit', take, dark: webDark(), cols: Math.floor(($('term').clientWidth - 16) / charWidth()), rows: Math.floor((fitH - 16) / (font * 1.25)) });
     }
     $('fit').onclick = () => { if (own) { setFitOn(false); send({ t: 'fit' }); } else { setFitOn(true); sendFit(true); } };
     const bigger = d => {
@@ -1185,7 +1284,13 @@ enum RemotePage {
       b.onclick = () => k === 'ctrl-enter' ? sendNow() : key(k); $('keys').append(b);
     }
     const input = $('input');
-    const grow = () => { input.style.height = 'auto'; input.style.height = input.scrollHeight + 'px'; };
+    // 입력칸이 늘거나 줄면 터미널 칸이 그만큼 바뀐다. 맨 아래를 보고 있었으면 계속 맨 아래를 보인다 (줄 수는 위에서 다시 맞춘다)
+    const grow = () => {
+      const before = input.offsetHeight, panes = [$('term'), $('wconv')].filter(b => b.scrollHeight - b.scrollTop - b.clientHeight < 40);
+      input.style.height = 'auto'; input.style.height = input.scrollHeight + 'px';
+      if (input.offsetHeight === before) return;
+      panes.forEach(b => b.scrollTop = b.scrollHeight);
+    };
     input.oninput = grow;
     // 입력칸에 쓴 글이 있으면 그 글을, 없으면 줄 서 있는 메시지를 지금 보낸다
     const sendNow = () => input.value ? submit(true) : key('ctrl-enter');
@@ -1230,13 +1335,212 @@ enum RemotePage {
       e.preventDefault();
     }, { passive: false });
 
+    // ── 알림 (푸시). 모바일은 홈 화면에 추가한 앱에서만 켠다 (브라우저 탭에서는 설치 안내만)
+    const UA = navigator.userAgent;
+    const IOS = /iPhone|iPad|iPod/.test(UA) || (/Macintosh/.test(UA) && navigator.maxTouchPoints > 1);
+    const MOBILE = IOS || /Android/.test(UA) || !!(navigator.userAgentData && navigator.userAgentData.mobile);
+    const STANDALONE = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+    // 설치한 앱(PWA)에서 세션을 보는 동안 화면을 켜 둔다. 화면이 가려지면 브라우저가 풀어서, 다시 보일 때 다시 건다
+    let wake = null;
+    async function keepAwake() {
+      if (!STANDALONE || !('wakeLock' in navigator)) return;
+      const want = !!view && !document.hidden;
+      if (want && !wake) {
+        try { wake = await navigator.wakeLock.request('screen'); wake.addEventListener('release', () => { wake = null; }); } catch { wake = null; }
+      } else if (!want && wake) { const w = wake; wake = null; w.release().catch(() => {}); }
+    }
+    document.addEventListener('visibilitychange', keepAwake);
+    setInterval(keepAwake, 5000);
+    // 설치한 앱(PWA)은 앱처럼 핀치 줌을 막는다. 브라우저 탭에서는 그대로 확대할 수 있다
+    if (STANDALONE) {
+      document.documentElement.classList.add('app');
+      const vp = document.querySelector('meta[name=viewport]');
+      if (vp) vp.content += ', maximum-scale=1, user-scalable=no';
+      // iOS 는 user-scalable=no 를 무시해서 제스처를 직접 막는다
+      for (const t of ['gesturestart', 'gesturechange']) document.addEventListener(t, e => e.preventDefault());
+      document.addEventListener('touchmove', e => { if (e.touches.length > 1) e.preventDefault(); }, { passive: false });
+    }
+    const SAMSUNG = /SamsungBrowser/.test(UA);
+    // 카카오톡·네이버·인스타그램 같은 앱 안 브라우저는 설치할 수 없다
+    const INAPP = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|; wv\)/.test(UA);
+    // 모바일은 설치한 앱에서만 쓴다. 설치·알림이 안 되는 http 주소(Tailscale)만 브라우저에서 그대로 쓴다
+    // 삼성 인터넷은 브라우저로만 쓴다: 웹앱 알림에 설정이 두 군데 필요하고 허용 창도 뜨지 않아서, 설치를 권하지 않는다 (알림은 Chrome 앱으로)
+    const APP_ONLY = MOBILE && !STANDALONE && !SAMSUNG && isSecureContext && 'serviceWorker' in navigator;
+    // Android 의 Chrome·삼성 인터넷은 설치 창을 페이지에서 띄울 수 있다 (설치할 수 있을 때 이 이벤트가 온다)
+    let installPrompt = null;
+    addEventListener('beforeinstallprompt', e => { e.preventDefault(); installPrompt = e; if (APP_ONLY) showInstall(); });
+    addEventListener('appinstalled', () => { installPrompt = null; if (APP_ONLY) showInstall(true); });
+    // 모바일 브라우저 탭: 등록·세션 대신 설치 안내만 보여 준다 (등록도 설치한 앱에서 한다)
+    function showInstall(done) {
+      $('app').hidden = $('pair').hidden = true; $('install').hidden = false;
+      const go = $('install-go');
+      go.hidden = !installPrompt || done;
+      go.onclick = async () => {
+        const p = installPrompt; installPrompt = null;
+        p.prompt();
+        const { outcome } = await p.userChoice.catch(() => ({}));
+        showInstall(outcome === 'accepted');
+      };
+      $('install-text').textContent = done ? '설치했어요. 앱 서랍이나 홈 화면의 Claude Hub 를 열어 주세요.'
+        : INAPP ? '이 앱 안의 브라우저에서는 설치할 수 없어요. 메뉴에서 "다른 브라우저로 열기"를 눌러 Safari·Chrome·삼성 인터넷으로 열어 주세요.'
+        : installPrompt ? '아래 버튼으로 설치한 뒤, 설치한 앱을 열어 주세요.'
+        : IOS ? '공유 버튼 → "홈 화면에 추가" 로 설치한 뒤, 홈 화면의 Claude Hub 를 열어 주세요.'
+        : SAMSUNG ? '주소창의 설치 버튼, 또는 메뉴(≡) → "현재 페이지 추가" → "웹 앱으로 설치" 로 설치한 뒤, 설치한 앱을 열어 주세요.'
+        : '브라우저 메뉴(⋮) → "앱 설치" 로 설치한 뒤, 설치한 앱을 열어 주세요.';
+      $('install-note').textContent = done ? '' : '이미 설치했으면 설치한 앱을 여세요. 이 브라우저로 등록한 기기면 설치한 앱에서도 그대로 열려요. 처음이면 설치한 앱에서 Mac 에 나온 8자리 코드로 등록해요.';
+      // Android 는 브라우저와 웹앱이 알림 허용을 같이 쓴다. 웹앱에서 허용 창이 안 뜨는 브라우저를 위해 여기서도 허용할 수 있게 한다
+      const canAsk = !IOS && !INAPP && 'Notification' in window && Notification.permission === 'default';
+      $('install-perm').hidden = $('install-perm-note').hidden = !canAsk;
+      $('install-perm').onclick = async () => {
+        const p = await Notification.requestPermission();
+        toast(p === 'granted' ? '알림을 허용했어요. 웹앱에서 알림 받기를 누르세요.' : '알림을 허용하지 않았어요.');
+        showInstall(done);
+      };
+    }
+    let swReg = null, swError = '', pushOn = false, pushKey = null, pushBusy = '', pushFail = '', pushHint = '';
+    // 삼성 인터넷: 서비스 워커를 쓰지 않는다 (주소창에 설치 버튼이 나오지 않게). 예전에 등록한 것과 알림 구독은 지운다
+    if (SAMSUNG && 'serviceWorker' in navigator) {
+      navigator.serviceWorker.getRegistrations().then(list => list.forEach(async r => {
+        try { const s = await r.pushManager.getSubscription(); if (s) await s.unsubscribe(); } catch {}
+        r.unregister();
+      }), () => {});
+    } else if ('serviceWorker' in navigator && isSecureContext) {
+      navigator.serviceWorker.register(BASE + '/sw.js', { scope: BASE + '/' })
+        .then(r => { swReg = r; pushState(); }, e => { swError = e.message || String(e); pushReport('서비스 워커 등록', swError); drawPush(); });
+      // 화면이 열려 있을 때 알림을 누르면 서비스 워커가 알려 준다
+      navigator.serviceWorker.addEventListener('message', e => { if (e.data && e.data.open) goSession(e.data.open); });
+    }
+    document.addEventListener('visibilitychange', () => {
+      if (ws && ws.readyState === 1) ws.send(JSON.stringify({ t: 'vis', on: !document.hidden }));
+      // 설정에서 알림을 허용하고 돌아오면 버튼을 다시 보여 준다
+      if (!document.hidden) { drawPush(); if (APP_ONLY) showInstall(); }
+    });
+    if (navigator.permissions) navigator.permissions.query({ name: 'notifications' }).then(s => s.onchange = () => { drawPush(); if (APP_ONLY) showInstall(); }, () => {});
+    function goSession(id) {
+      if (tabs.some(t => t.id === id)) open(id);
+      else if (tabs.length) toast('그 세션은 닫혔어요.');
+      else goto = id;
+    }
+    async function pushState() {
+      try {
+        const r = await fetch(BASE + '/api/push');
+        if (r.ok) {
+          const j = await r.json(); pushKey = j.key;
+          const sub = swReg && swReg.pushManager ? await swReg.pushManager.getSubscription() : null;
+          pushOn = j.on && !!sub;
+        }
+      } catch {}
+      drawPush();
+    }
+    function drawPush() {
+      const box = $('push'); box.replaceChildren();
+      if (!isSecureContext) { box.append(el('div', null, '알림은 https 주소에서만 받을 수 있어요.')); return; }
+      if (SAMSUNG) {
+        box.append(el('div', null, '삼성 인터넷에서는 알림을 받을 수 없어요. 알림은 이 주소를 Chrome 으로 열어 앱을 설치하면 받을 수 있어요.'), copyOrigin());
+        return;
+      }
+      if (pushBusy) { box.append(el('div', 'on', '🔔 ' + pushBusy)); if (pushHint) box.append(el('small', null, pushHint), copyOrigin()); return; }
+      if (swError) { box.append(el('div', null, '알림을 준비하지 못했어요 (서비스 워커: ' + swError + ')')); return; }
+      if (pushFail) box.append(el('div', null, '⚠️ 알림을 켜지 못했어요 — ' + pushFail));
+      if (!('serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window)) { box.append(el('div', null, '이 브라우저는 알림을 지원하지 않아요.')); return; }
+      if (Notification.permission === 'denied') {
+        box.append(el('b', null, '이 주소의 알림이 차단돼 있어요'), el('small', null, SAMSUNG
+          ? '휴대폰 앱 설정과 별개로 삼성 인터넷이 사이트마다 따로 막아 둬요. 삼성 인터넷 → 메뉴(≡) → 설정 → 사이트 및 다운로드 → 사이트 알림에서 이 주소를 허용하세요. 허용하면 여기 버튼이 다시 나와요.'
+          : IOS ? '설정 → 알림 → Claude Hub 에서 허용하세요.'
+          : '브라우저 메뉴 → 설정 → 사이트 설정 → 알림에서 이 주소를 허용하세요. 허용하면 여기 버튼이 다시 나와요.'));
+        if (!IOS) box.append(copyOrigin());
+        return;
+      }
+      if (pushOn) {
+        const row = el('div', 'row'), test = el('button', null, '시험 알림'), off = el('button', null, '끄기');
+        test.onclick = () => post('/api/push/test', {}).then(() => toast('시험 알림을 보냈어요.'), e => toast(e.message));
+        off.onclick = pushOff;
+        row.append(test, off);
+        box.append(el('div', 'on', '🔔 이 기기로 알림을 받고 있어요'), row);
+      } else {
+        const b = el('button', 'primary', '🔔 이 기기로 알림 받기');
+        b.onclick = pushOnClick;
+        box.append(b, el('small', null, '입력 필요 · 작업 완료 · 실패를 알려 줘요.'));
+      }
+    }
+    function b64(s) {
+      const t = atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4));
+      return Uint8Array.from(t, c => c.charCodeAt(0));
+    }
+    // 알림 켜기 실패를 Mac 에 남긴다 (폰 화면을 볼 수 없을 때 원인을 찾으려고)
+    function pushReport(step, error) {
+      fetch(BASE + '/api/push/report', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ step, error: String(error).slice(0, 300) }) }).catch(() => {});
+    }
+    // 단계마다 시간을 재서, 응답이 없으면 어느 단계에서 멈췄는지 알려 준다
+    function step(name, p, ms = 20000) {
+      pushBusy = name + ' 중…'; pushHint = ''; drawPush();
+      return Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error('응답이 없어요')), ms))])
+        .catch(e => { throw Object.assign(new Error(e.message || String(e)), { step: name }); });
+    }
+    // 브라우저에 알림 허용 창을 띄워 달라고 한다. 웹앱 화면에서 창을 띄우지 못하는 브라우저(삼성 인터넷 등)가 있어,
+    // 기다리는 동안 설정에서 직접 허용해도 이어서 진행하도록 상태를 계속 본다
+    function askPermission() {
+      if (Notification.permission !== 'default') return Promise.resolve(Notification.permission);
+      const asked = Notification.requestPermission();
+      return new Promise(ok => {
+        const poll = setInterval(() => { if (Notification.permission !== 'default') { clearInterval(poll); ok(Notification.permission); } }, 1000);
+        const hint = setTimeout(() => { if (pushBusy) { pushHint = permissionHint(); drawPush(); } }, 5000);
+        Promise.resolve(asked).then(p => { clearInterval(poll); clearTimeout(hint); ok(p); }, () => {});
+      });
+    }
+    // 다른 브라우저로 열거나 설정에 넣을 수 있게 이 페이지 주소(경로 포함)를 복사한다
+    function copyOrigin() {
+      const url = location.origin + BASE + '/', b = el('button', null, '주소 복사');
+      b.onclick = () => copy(url).then(() => toast('주소를 복사했어요.'), () => toast('복사하지 못했어요: ' + url));
+      return b;
+    }
+    function permissionHint() {
+      return SAMSUNG ? '허용 창이 안 뜨면: 삼성 인터넷 → 메뉴(≡) → 설정 → 사이트 및 다운로드 → 사이트 알림에서 이 주소를 허용하세요. 휴대폰 설정 → 애플리케이션 → 삼성 인터넷 → 알림도 켜져 있어야 해요. 허용하면 바로 이어서 진행해요.'
+        : IOS ? '허용 창이 안 뜨면: 설정 → 알림 → Claude Hub 에서 알림을 허용하세요.'
+        : '허용 창이 안 뜨면: 브라우저 메뉴 → 설정 → 사이트 설정 → 알림에서 이 주소를 허용하세요. 휴대폰 설정에서 브라우저 알림도 켜져 있어야 해요. 허용하면 바로 이어서 진행해요.';
+    }
+    async function pushOnClick() {
+      pushFail = '';
+      try {
+        // 버튼을 누른 그때에만 알림 허용을 묻는다
+        const perm = await step('알림 허용 묻기', askPermission(), 120000);
+        if (perm !== 'granted') { pushBusy = ''; drawPush(); return toast('알림을 허용하지 않았어요.'); }
+        const reg = swReg || await step('서비스 워커 준비', navigator.serviceWorker.ready);
+        const key = pushKey || await step('서버 열쇠 받기', fetch(BASE + '/api/push').then(async r => {
+          const j = await r.json().catch(() => ({}));
+          if (!r.ok || !j.key) throw new Error(j.error || '열쇠를 받지 못했어요 (' + r.status + ')');
+          return j.key;
+        }));
+        const sub = await step('푸시 구독', reg.pushManager.getSubscription().then(s => s || reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64(key) })));
+        const j = sub.toJSON();
+        await step('Mac 에 등록', post('/api/push/subscribe', { endpoint: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth }));
+        pushOn = true; pushBusy = ''; drawPush(); toast('알림을 켰어요.');
+      } catch (e) {
+        pushBusy = ''; pushFail = (e.step ? e.step + ': ' : '') + e.message;
+        pushReport(e.step || '알림 켜기', e.message);
+        drawPush(); toast('알림을 켜지 못했어요');
+      }
+    }
+    async function pushOff() {
+      try {
+        const sub = swReg && await swReg.pushManager.getSubscription();
+        if (sub) await sub.unsubscribe();
+        await post('/api/push/unsubscribe', {});
+      } catch {}
+      pushOn = false; drawPush(); toast('알림을 껐어요.');
+    }
+    drawPush();
+
     applyFont();
     // 화면을 계속 켜 둔 기기도 등록 기한이 늘어나게 한다
     setInterval(() => { if (!$('app').hidden) fetch(BASE + '/api/me').then(r => { if (r.status === 401) location.reload(); }, () => {}); }, 6 * 3600e3);
     const code = /^#pair=([0-9a-f]{32})$/.exec(location.hash);
+    // 알림을 눌러 연 주소 (#s=세션)
+    var goto = (/^#s=([\w-]+)$/.exec(location.hash) || [])[1] || null;
     if (location.hash) history.replaceState(null, '', BASE + '/');
     // 등록 주소로 열었어도 이미 등록된 브라우저면 등록을 건너뛴다
-    if (code) fetch(BASE + '/api/me').then(r => r.ok ? start() : showPair(code[1]), () => showPair(code[1]));
+    if (APP_ONLY) showInstall();
+    else if (code) fetch(BASE + '/api/me').then(r => r.ok ? start() : showPair(code[1]), () => showPair(code[1]));
     else start();
     """#
 }

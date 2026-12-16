@@ -198,7 +198,7 @@ final class RemoteServer {
         headers["Referrer-Policy"] = "no-referrer"
         headers["X-Frame-Options"] = "DENY"
         headers["Content-Security-Policy"] = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
-            + "img-src 'self' data:; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+            + "img-src 'self' data:; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
         var out = Data("HTTP/1.1 \(r.status) \(reason)\r\n".utf8)
         for (k, v) in headers { out.append(Data("\(k): \(v)\r\n".utf8)) }
         out.append(Data("\r\n".utf8))

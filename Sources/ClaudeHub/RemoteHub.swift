@@ -1,5 +1,6 @@
 import AppKit
 import CryptoKit
+import os
 import SwiftTerm
 
 /// 원격 접속(실험실): 웹에서 세션 목록을 보고, 지난 세션을 열고, 터미널을 쓴다.
@@ -22,6 +23,10 @@ final class RemoteHub: ObservableObject {
         var address: String?
         var via: String?
         var browser: String?
+        /// 이 기기로 보낼 푸시 알림 구독 (켜지 않았으면 nil)
+        var push: RemotePush.Subscription?
+        /// 이 기기에서 알림을 켜다 실패한 이유 (웹이 알려 준 것. 켜지면 지운다)
+        var pushNote: String?
     }
 
     struct Pending: Identifiable {
@@ -43,6 +48,8 @@ final class RemoteHub: ObservableObject {
     @Published private(set) var codeExpires = Date.distantPast
     /// 지금 접속해 있는 기기
     @Published private(set) var online: Set<String> = []
+    /// 기기별 마지막 푸시 실패 이유 (보내지면 지운다)
+    @Published private(set) var pushError: [String: String] = [:]
     /// 등록 코드를 이 Mac 브라우저용으로 만들었는지
     @Published private(set) var codeIsLocal = false
     /// QR 을 찍을 수 없는 컴퓨터에서 직접 입력하는 8자리 코드. 다섯 번 틀리면 막는다 (QR 은 계속 쓸 수 있다)
@@ -59,10 +66,10 @@ final class RemoteHub: ObservableObject {
 
     nonisolated static let port: UInt16 = ProcessInfo.processInfo.environment["CLAUDE_HUB_REMOTE_PORT"].flatMap(UInt16.init) ?? 8799
     private static let codeLife: TimeInterval = 5 * 60
-    /// 이만큼 접속하지 않으면 등록이 끝난다. 접속하면 다시 늘어난다
+    /// 이만큼 접속하지 않으면 등록이 끝난다. 접속하면 다시 늘어난다 (https 에서 계속 쓰는 기기는 끝나지 않는다. 막으려면 Mac 에서 지운다)
     private static let idleLife: TimeInterval = 30 * 86400
-    /// 계속 쓰더라도 등록한 지 이만큼 지나면 다시 등록한다 (새어 나간 쿠키를 끝없이 늘려 쓰지 못하게)
-    private static let deviceLife: TimeInterval = 180 * 86400
+    /// http 주소는 쿠키가 암호화되지 않은 채 오가므로, 계속 쓰더라도 등록한 지 이만큼 지나면 다시 등록한다
+    private static let httpDeviceLife: TimeInterval = 180 * 86400
 
     private var server: RemoteServer?
     private var clients: [ObjectIdentifier: RemoteClient] = [:]
@@ -292,11 +299,33 @@ final class RemoteHub: ObservableObject {
             (o.host ?? "") + (o.port.map { ":\($0)" } ?? "") == r.host
         } ?? false
         switch (r.method, r.path) {
-        case ("GET", "/"): return .respond(page("text/html; charset=utf-8", RemotePage.html.replacingOccurrences(of: "%BASE%", with: base(r))))
+        case ("GET", "/"):
+            var html = RemotePage.html.replacingOccurrences(of: "%SPLASH%", with: RemoteSplash.links).replacingOccurrences(of: "%BASE%", with: base(r))
+            // 삼성 인터넷은 브라우저로만 쓴다: 앱 정보(manifest)를 주지 않아 주소창에 설치 버튼이 나오지 않게 한다
+            if Self.samsung(r) { html = html.components(separatedBy: "\n").filter { !$0.contains("rel=\"manifest\"") }.joined(separator: "\n") }
+            return .respond(page("text/html; charset=utf-8", html))
         case ("GET", "/app.js"): return .respond(page("text/javascript; charset=utf-8", RemotePage.js))
         case ("GET", "/app.css"): return .respond(page("text/css; charset=utf-8", RemotePage.css))
         case ("GET", "/theme.js"): return .respond(page("text/javascript; charset=utf-8", RemotePage.themeJS))
         case ("GET", "/manifest.webmanifest"): return .respond(page("application/manifest+json", RemotePage.manifest.replacingOccurrences(of: "%BASE%", with: base(r))))
+        case ("GET", "/sw.js"): return .respond(page("text/javascript; charset=utf-8", RemotePage.serviceWorker))
+        case ("GET", let p) where p.hasPrefix("/splash-") && p.hasSuffix(".png"):
+            // iOS 홈 화면 웹앱 시작 화면 (홈 화면에 추가할 때 받아 간다)
+            // 받으러 왔는지 남긴다 (안 나올 때 iOS 가 고르지 않은 건지, 받고도 안 그린 건지 가리려고)
+            let file = String(p.dropFirst()), from = Self.browser(r.headers["user-agent"] ?? "")
+            Logger(subsystem: "kr.huns.claudehub", category: "remote").notice("[splash] \(file, privacy: .public) · \(from, privacy: .public)")
+            guard let d = RemoteSplash.image(String(p.dropFirst())) else { return .respond(.error(404, "없는 주소예요")) }
+            return .respond(.init(type: "image/png", body: d))
+        case ("GET", "/icon-192.png"), ("GET", "/icon-512.png"), ("GET", "/apple-touch-icon.png"):
+            guard let d = Self.icon(String(r.path.dropFirst())) else { return .respond(.error(404, "없는 주소예요")) }
+            return .respond(.init(type: "image/png", body: d))
+        case ("GET", "/api/push"):
+            guard let d = device(r) else { return .respond(.error(401, "등록하지 않은 기기예요")) }
+            return .respond(.json(["key": RemotePush.publicKey, "on": d.push != nil]))
+        case ("POST", "/api/push/subscribe"), ("POST", "/api/push/unsubscribe"), ("POST", "/api/push/test"), ("POST", "/api/push/report"):
+            guard sameOrigin else { return .respond(.error(403, "잘못된 요청")) }
+            guard let d = device(r) else { return .respond(.error(401, "등록하지 않은 기기예요")) }
+            return .respond(pushRequest(r, d))
         case ("GET", "/api/probe"):
             // 주소 확인용. 켤 때마다 바뀌는 무작위 값만 돌려준다
             return .respond(.json(["id": probeId]))
@@ -333,7 +362,7 @@ final class RemoteHub: ObservableObject {
         guard let token = r.cookie("hub"), token.count == 64 else { return nil }
         let h = Self.hash(token)
         guard let i = devices.firstIndex(where: { $0.tokenHash == h }),
-              Date().timeIntervalSince(devices[i].created) < Self.deviceLife,
+              secure(r) || Date().timeIntervalSince(devices[i].created) < Self.httpDeviceLife,
               Date().timeIntervalSince(devices[i].lastSeen) < Self.idleLife else { return nil }
         // 브라우저는 쿠키를 등록한 주소에만 보낸다. 다른 주소로 왔으면 새어 나간 쿠키다
         // (http 인 Tailscale Serve 에서 샌 쿠키를 인터넷에 공개된 주소에서 쓰는 것 등)
@@ -348,6 +377,85 @@ final class RemoteHub: ObservableObject {
         if let ua = r.headers["user-agent"] { devices[i].browser = Self.browser(ua) }
         save()
         return devices[i]
+    }
+
+    // MARK: 푸시 알림
+
+    private static func samsung(_ r: RemoteServer.Request) -> Bool { r.headers["user-agent"]?.contains("SamsungBrowser") == true }
+
+    /// 홈 화면 아이콘 (앱 안의 Resources/web)
+    private static func icon(_ name: String) -> Data? {
+        Bundle.main.resourceURL.flatMap { try? Data(contentsOf: $0.appendingPathComponent("web/" + name)) }
+    }
+
+    private func pushRequest(_ r: RemoteServer.Request, _ d: Device) -> RemoteServer.Response {
+        guard let i = devices.firstIndex(where: { $0.id == d.id }) else { return .error(401, "등록하지 않은 기기예요") }
+        switch r.path {
+        case "/api/push/report":
+            let f = fields(r)
+            devices[i].pushNote = String(((f["step"] ?? "") + ": " + (f["error"] ?? "")).filter { !$0.isNewline }.prefix(200))
+            save()
+            return .json(["ok": true])
+        case "/api/push/subscribe":
+            let f = fields(r)
+            guard let endpoint = f["endpoint"], let key = f["p256dh"], let auth = f["auth"],
+                  RemotePush.data(b64url: key)?.count == 65, RemotePush.data(b64url: auth)?.count == 16
+            else { return .error(400, "알림 구독 정보가 올바르지 않아요") }
+            guard !Self.samsung(r) else { return .error(400, "삼성 인터넷에서는 알림을 받을 수 없어요. Chrome 으로 설치한 앱을 써 주세요") }
+            guard RemotePush.allowed(endpoint) else {
+                let host = URL(string: endpoint)?.host ?? "?"
+                devices[i].pushNote = "허용하지 않은 푸시 서버: " + host
+                save()
+                return .error(400, "이 브라우저의 푸시 서버(\(host))는 아직 지원하지 않아요")
+            }
+            devices[i].push = .init(endpoint: endpoint, p256dh: key, auth: auth)
+            devices[i].pushNote = nil
+            save()
+            return .json(["on": true])
+        case "/api/push/unsubscribe":
+            devices[i].push = nil
+            save()
+            return .json(["on": false])
+        default:
+            guard let sub = devices[i].push else { return .error(400, "이 기기는 알림을 켜지 않았어요") }
+            deliver(["title": "🔔 시험 알림", "body": "이 기기로 Claude Hub 알림을 받을 수 있어요.", "tag": "test", "url": ""],
+                    to: d.id, sub, urgent: false, topic: "test")
+            return .json(["sent": true])
+        }
+    }
+
+    /// 세션 알림을 알림을 켠 기기로 보낸다. 그 기기에서 이 세션을 보고 있으면 보내지 않는다
+    /// kind: waiting(입력 필요) · done(완료) · failed(실패)
+    func notify(_ kind: String, tab: SessionTab, title: String, body: String) {
+        guard running else { return }
+        // 삼성 인터넷은 알림을 쓰지 않는다. 예전에 켜 둔 구독이 남아 있으면 지운다
+        if devices.contains(where: { $0.push != nil && $0.browser == "삼성 인터넷" }) {
+            for i in devices.indices where devices[i].browser == "삼성 인터넷" { devices[i].push = nil }
+            save()
+        }
+        for d in devices {
+            guard let sub = d.push else { continue }
+            let looking = clients.values.contains { $0.deviceId == d.id && $0.visible && $0.tab === tab }
+            if looking { continue }
+            deliver(["title": title, "body": body, "tag": kind + "-" + tab.id, "url": "s=" + tab.id],
+                    to: d.id, sub, urgent: kind == "waiting", topic: String((kind + tab.id).filter { $0.isLetter || $0.isNumber }))
+        }
+    }
+
+    private func deliver(_ payload: [String: Any], to id: String, _ sub: RemotePush.Subscription, urgent: Bool, topic: String) {
+        Task { @MainActor [weak self] in
+            let result = await RemotePush.send(payload, to: sub, urgent: urgent, topic: topic)
+            switch result {
+            case .sent: self?.pushError[id] = nil
+            case .gone:
+                // 브라우저에서 구독이 끝났다. 같은 구독일 때만 지운다
+                if let i = self?.devices.firstIndex(where: { $0.id == id }), self?.devices[i].push == sub {
+                    self?.devices[i].push = nil
+                    self?.save()
+                }
+            case .failed(let why): self?.pushError[id] = why
+            }
+        }
     }
 
     private func via(_ r: RemoteServer.Request) -> String { r.isLocal ? "이 Mac" : tunnel.method.title }
@@ -384,12 +492,15 @@ final class RemoteHub: ObservableObject {
         return .json(["request": p.id, "number": p.number])
     }
 
+    /// https 로 온 요청인지 (이 Mac 의 브라우저와 http 터널은 아니다)
+    private func secure(_ r: RemoteServer.Request) -> Bool { !(r.isLocal || tunnel.address?.scheme == "http") }
+
     private func cookie(_ token: String, created: Date, _ r: RemoteServer.Request) -> String {
         // 경로로 나눠 쓰는 주소면 그 경로에만 보낸다 (같은 이름의 다른 서비스로 열쇠가 가지 않게)
         let path = base(r).isEmpty ? "/" : base(r)
-        let left = min(Self.idleLife, Self.deviceLife - Date().timeIntervalSince(created))
+        let left = secure(r) ? Self.idleLife : min(Self.idleLife, Self.httpDeviceLife - Date().timeIntervalSince(created))
         return "hub=\(token); Path=\(path); HttpOnly; SameSite=Strict; Max-Age=\(max(0, Int(left)))"
-            + (r.isLocal || tunnel.address?.scheme == "http" ? "" : "; Secure")
+            + (secure(r) ? "; Secure" : "")
     }
 
     private func pairStatus(_ r: RemoteServer.Request) -> RemoteServer.Response {
@@ -514,6 +625,8 @@ final class RemoteClient {
     private var lastStat: NSDictionary?
     /// 보고 있는 탭
     fileprivate private(set) weak var tab: SessionTab?
+    /// 웹 화면이 앞에 보이는지 (다른 앱으로 가거나 화면을 끄면 false). 보고 있는 세션 알림은 보내지 않는다
+    fileprivate private(set) var visible = true
     /// 이 화면에 맞는 터미널 크기 (맞추지 않으면 nil)
     fileprivate private(set) var want: (cols: Int, rows: Int)?
     /// 이 화면의 모드 (true 다크). 맞춰 두면 터미널도 이 모드로 그린다
@@ -695,6 +808,8 @@ final class RemoteClient {
         guard let m = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] else { return }
         let model = AppModel.shared
         switch m["t"] as? String {
+        case "vis":
+            visible = m["on"] as? Bool ?? true
         case "view":
             let t = model.tabs.first { $0.id == m["id"] as? String }
             if t !== tab { want = nil }
