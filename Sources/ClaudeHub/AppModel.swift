@@ -48,6 +48,18 @@ final class SessionTab: ObservableObject, Identifiable {
         let p = ShellPanel(); shellPanel = p; return p
     }
     @MainActor func closeShells() { shellPanel?.closeAll() }
+    /// 이 세션이 띄운 서브에이전트 (이번 요청 뒤 것과 아직 진행 중인 것). SubagentWatcher 가 채운다
+    @Published var subagents: [Subagent] = []
+    /// 서브에이전트별 기록 (패널 아래쪽)
+    @Published var subEntries: [String: [SubagentEntry]] = [:]
+    /// 서브에이전트 패널을 보이는지 (새 서브에이전트가 시작되면 켜진다)
+    @Published var subPanel = false
+    /// 패널에서 고른 서브에이전트
+    @Published var subSelected: String?
+    /// 이미 본 서브에이전트 (패널을 다시 자동으로 열지 않게)
+    var subKnown: Set<String> = []
+    /// 마지막 요청을 보낸 시각. 이보다 먼저 끝난 서브에이전트는 목록에서 뺀다
+    var subSince: Date?
     /// Git 탭에서 고른 저장소
     @Published var gitRepo: String?
     /// Git 탭 저장소 목록 (탭을 오갈 때 바로 보이도록 남겨 둠)
@@ -386,6 +398,7 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
         DispatchQueue.global(qos: .utility).async { SessionStatusStore.prune() }
         loadUsage()
         startUsagePolling()
+        SubagentWatcher.shared.start()
         timer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.refreshLive()
@@ -1151,6 +1164,7 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
         updateBadge()
 
         if event == "UserPromptSubmit", let p = info["prompt"] { tab.lastPrompt = p }
+        if event == "UserPromptSubmit" { tab.subSince = Date() }
 
         // 지금 보고 있는 탭이면 알리지 않는다. 앱이 앞에 있어도 Mac 을 한동안 쓰지 않았거나 화면이 잠겼으면 자리에 없는 것으로 본다
         // (폰으로 보는 동안 Mac 에 이 탭이 띄워져 있다고 푸시가 빠지지 않게)

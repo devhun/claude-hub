@@ -568,6 +568,8 @@ private struct SessionRow: View {
                 if tab.running, tab.activity == .waiting {
                     Text(tab.waitingMessage ?? "입력 필요").font(.caption).foregroundStyle(.orange).lineLimit(1)
                 }
+                // 이 세션이 띄운 서브에이전트 (누르면 패널에서 연다)
+                SubagentSidebarRows(tab: tab).padding(.top, 2)
             }
             Spacer(minLength: 0)
             Text(label).font(.caption2).foregroundStyle(color)
@@ -738,6 +740,12 @@ private struct SessionDetail: View {
                             EndedBanner(tab: tab)
                         }
                     }
+                    // 서브에이전트 패널은 터미널 위에 띄워 터미널 크기를 바꾸지 않는다
+                    .overlay(alignment: .topTrailing) {
+                        if tab.subPanel, !tab.subagents.isEmpty {
+                            SubagentPanel(tab: tab)
+                        }
+                    }
                     .opacity(tab.pane == .terminal ? 1 : 0)
                     .allowsHitTesting(tab.pane == .terminal)
                 if tab.pane == .shell {
@@ -785,6 +793,7 @@ private struct SessionPaneTabs: View {
             item("파일", icon: "folder", on: tab.pane == .files) { select(.files) }
                 .hint("세션을 연 폴더(\(shortPath(tab.cwd)))의 파일을 봐요")
             Spacer()
+            SubagentToggle(tab: tab)
         }
         .padding(.horizontal, 8).padding(.vertical, 4)
         // ⌘⇧G 로 오가기
