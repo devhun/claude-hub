@@ -532,7 +532,7 @@ final class RemoteHub: ObservableObject {
 
     private func updateOnline() { online = Set(clients.values.map(\.deviceId)) }
 
-    private func tick() {
+    fileprivate func tick() {
         if let p = pending, Date().timeIntervalSince(p.at) > 120 { pending = nil }
         if code != nil, Date() > codeExpires { code = nil }
         granted = granted.filter { Date().timeIntervalSince($0.value.at) < 120 }
@@ -559,7 +559,22 @@ final class RemoteHub: ObservableObject {
                 : t.activity == .working ? "working" : t.unread ? "done" : "idle"
             var o: [String: Any] = ["id": t.id, "name": t.displayName, "cwd": shortPath(t.cwd), "state": state,
                                     "profile": t.profileId, "remote": t.remote, "art": t.artifactCount]
-            if state == "waiting" { o["waiting"] = t.waitingMessage ?? "입력 필요" }
+            if state == "waiting" { o["waiting"] = t.trustPrompt ? "폴더 신뢰 확인" : t.waitingMessage ?? "입력 필요" }
+            // 오케스트레이션: 지휘 세션 / 연주 세션(지휘 세션 id, 읽기 전용, 대기 지시)
+            if t.conductor { o["conductor"] = true }
+            if let p = t.parentId {
+                o["parent"] = p
+                o["locked"] = t.locked
+                o["manual"] = t.manual
+                if !t.taskQueue.isEmpty { o["queue"] = t.taskQueue.count }
+            }
+            // 세션이 띄운 서브에이전트 (시각은 epoch 초)
+            if !t.subagents.isEmpty {
+                o["subs"] = t.subagents.map { a in
+                    ["id": a.id, "title": a.title, "kind": a.kind, "state": "\(a.state)", "last": a.last,
+                     "started": a.started.timeIntervalSince1970, "updated": a.updated.timeIntervalSince1970] as [String: Any]
+                }
+            }
             return o
         }
         let ext: [[String: Any]] = model.external.map { s in
@@ -773,6 +788,26 @@ final class RemoteClient {
             socket.send(side.merging(["t": "side"]) { a, _ in a })
         }
         if let tab { sendStat(tab) }
+        sendSub()
+    }
+
+    /// 웹 서브에이전트 패널에서 보고 있는 서브에이전트 (탭 id, 서브에이전트 id). 기록이 바뀌면 보낸다
+    private var subWatch: (tab: String, agent: String)?
+    private var lastSub: [SubagentEntry]?
+
+    @MainActor private func sendSub() {
+        guard let w = subWatch, let t = AppModel.shared.tabs.first(where: { $0.id == w.tab }) else { return }
+        let list = t.subEntries[w.agent] ?? []
+        guard list != lastSub else { return }
+        lastSub = list
+        let kind: (SubagentEntry.Kind) -> String = { k in
+            switch k { case .task: "task"; case .text: "text"; case .tool: "tool"; case .result: "result"; case .report: "report" }
+        }
+        // 결과는 길 수 있어 웹에는 앞부분만 보낸다
+        let items: [[String: Any]] = list.suffix(200).map { e in
+            ["k": kind(e.kind), "s": e.kind == .result && e.text.count > 1500 ? String(e.text.prefix(1500)) + "\n…" : e.text]
+        }
+        socket.send(["t": "sub", "id": w.tab, "agent": w.agent, "items": items])
     }
 
     /// 보고 있는 세션의 상태 막대 (앱 터미널 아래 막대와 같은 값). 바뀌었을 때만 보낸다
@@ -889,6 +924,20 @@ final class RemoteClient {
             guard let t = model.tabs.first(where: { $0.id == m["id"] as? String }) else { return }
             model.reopen(t)
             opened(t)
+        case "sub":
+            // 서브에이전트 패널: 고른 서브에이전트의 기록을 받아 본다 (빈 값이면 그만 받기)
+            if let id = m["id"] as? String, let a = m["agent"] as? String, !id.isEmpty, !a.isEmpty {
+                subWatch = (id, a)
+            } else {
+                subWatch = nil
+            }
+            lastSub = nil
+            sendSub()
+        case "manual":
+            // 연주 세션 직접 조작 켜기·끄기 (앱의 배너 버튼과 같다)
+            guard let t = model.tabs.first(where: { $0.id == m["id"] as? String }), t.parentId != nil else { return }
+            t.manual = m["on"] as? Bool ?? !t.manual
+            RemoteHub.shared.tick()
         case "key":
             // 지휘 세션이 부리는 연주 세션은 읽기 전용
             guard let tab, tab.running, !tab.locked, let k = m["k"] as? String else { return }

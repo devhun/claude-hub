@@ -113,11 +113,13 @@ enum RemotePage {
           <button id="back" class="back" aria-label="목록">‹</button>
           <button class="sidet" aria-label="사이드 메뉴 접기·펴기" title="사이드 메뉴 접기·펴기 (⌃⌘S)"></button>
           <div id="title"></div>
+          <button id="subbtn" hidden title="이 세션이 띄운 서브에이전트"></button>
           <button id="fit" title="터미널 크기를 이 화면에 맞춰요. Mac 화면도 같이 바뀌어요.">여기에 맞추기</button>
           <button id="smaller" aria-label="글자 작게">A−</button>
           <button id="bigger" aria-label="글자 크게">A+</button>
         </header>
         <div id="panes" class="seg"><button data-p="term">터미널</button><button data-p="conv">대화</button><button data-p="git">Git</button></div>
+        <div id="child" hidden><span id="child-msg"></span><button id="child-parent">지휘 세션 보기</button><button id="child-manual"></button></div>
         <div id="term"><div id="screen"></div></div>
         <div id="wconv-wrap" hidden><div id="wconv" class="conv"></div></div>
         <div id="wgit" hidden>
@@ -134,6 +136,11 @@ enum RemotePage {
             </header>
             <div id="gbody"></div>
           </div>
+        </div>
+        <div id="subp" hidden>
+          <header><b>서브에이전트</b><small id="subcount"></small><button id="subx" aria-label="숨기기">✕</button></header>
+          <div id="sublist"></div>
+          <div id="subfeed"></div>
         </div>
         <div id="stat" hidden><div id="stat-items"></div><div id="stat-arts"></div></div>
         <div id="ended" hidden><span>세션이 종료됐어요.</span><button id="reopen" class="primary">다시 열기</button></div>
@@ -257,7 +264,38 @@ enum RemotePage {
     .hist.sel { background:var(--sel); }
     .hist small { color:var(--dim); font-size:12px; }
     .empty { color:var(--dim); font-size:12px; padding:6px 10px; }
-    #work { display:none; flex-direction:column; min-width:0; min-height:0; }
+    #work { display:none; flex-direction:column; min-width:0; min-height:0; position:relative; }
+    /* 오케스트레이션: 지휘 칩, 연주 세션 자물쇠·프로필 칩, 연주 세션 배너 */
+    .cchip { flex:none; font-size:11px; font-weight:700; color:#fff; background:#ff9f0a; padding:0 5px; border-radius:8px; line-height:16px; }
+    .pchip { flex:none; font-size:11px; font-weight:700; color:var(--dim); border:1px solid var(--dim); padding:0 5px; border-radius:8px; line-height:14px; }
+    .row .par { grid-column:2 / 4; color:#ff9f0a; font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    #child { display:flex; gap:8px; align-items:center; padding:6px 12px; background:rgba(255,159,10,.15); font-size:13px; }
+    #child[hidden] { display:none; } #child span { flex:1; min-width:0; } #child button { padding:4px 10px; font-size:12px; white-space:nowrap; }
+    /* 서브에이전트: 목록 줄, 상태 표시, 떠 있는 패널 */
+    .subrow { display:grid; grid-template-columns:14px 1fr auto; gap:6px; align-items:center; width:100%; background:none; padding:2px 8px 2px 26px; font-size:12px; color:var(--dim); text-align:left; border-radius:6px; }
+    .subrow.ind1 { padding-left:44px !important; } .subrow.ind2 { padding-left:60px !important; }
+    .subrow b { font-weight:400; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .stime { font-size:12px; color:var(--dim); font-variant-numeric:tabular-nums; }
+    .sic { display:inline-grid; place-items:center; width:12px; height:12px; font-size:11px; font-weight:700; }
+    .sic.running::before { content:''; width:8px; height:8px; border:1.8px solid #ff9f0a; border-right-color:transparent; border-radius:50%; animation:spin .9s linear infinite; }
+    .sic.done::before { content:'✓'; color:#30d158; } .sic.stopped::before { content:'!'; color:#ff9f0a; }
+    @keyframes spin { to { transform:rotate(360deg); } }
+    #subbtn { display:inline-flex; gap:6px; align-items:center; } #subbtn[hidden] { display:none; }
+    #subbtn.on { box-shadow:inset 0 0 0 1px #ff9f0a; background:rgba(255,159,10,.18); }
+    #subp { position:absolute; right:12px; top:92px; bottom:120px; width:400px; max-width:calc(100% - 24px); display:flex; flex-direction:column; background:var(--side); border:1px solid var(--line); border-radius:12px; box-shadow:0 8px 28px rgba(0,0,0,.35); z-index:5; overflow:hidden; }
+    #subp[hidden] { display:none; }
+    #subp header b { flex:1; } #subcount { color:var(--dim); font-size:12px; }
+    #sublist { max-height:210px; overflow-y:auto; border-bottom:1px solid var(--line); flex:none; }
+    .srow { display:grid; grid-template-columns:14px 1fr auto; gap:2px 8px; align-items:center; width:100%; text-align:left; background:none; padding:7px 12px; border-radius:0; }
+    .srow.sel { background:var(--sel); box-shadow:inset 3px 0 #ff9f0a; }
+    .srow b { font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .srow small { grid-column:2 / 4; color:var(--dim); font:12px ui-monospace, monospace; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    #subfeed { flex:1; overflow-y:auto; padding:8px 12px 12px; display:flex; flex-direction:column; gap:8px; font-size:14px; overscroll-behavior:contain; }
+    .se { white-space:pre-wrap; word-break:break-word; }
+    .se.task, .se.report { background:var(--box); border-left:3px solid #0a84ff; border-radius:8px; padding:8px; } .se.report { border-left-color:#30d158; }
+    .se .lbl { display:block; font-size:11px; color:var(--dim); margin-bottom:3px; }
+    .se.tool { font:12px ui-monospace, monospace; } .se.tool::before { content:'⏺ '; color:#ff9f0a; }
+    .se.result { font:12px ui-monospace, monospace; color:var(--dim); padding-left:18px; max-height:4.2em; overflow:hidden; cursor:pointer; } .se.result.open { max-height:none; }
     #none { display:grid; place-items:center; color:var(--dim); }
     .term #work { display:flex; } .open #none { display:none; }
     #work header { display:flex; gap:6px; align-items:center; padding:6px 10px; border-bottom:1px solid var(--line); }
@@ -441,6 +479,8 @@ enum RemotePage {
       .side-off.single #conv-head { display:flex; } .side-off.single #conv-back { display:none; }
     }
     @media (max-width:760px) {
+      #subp { left:8px; right:8px; width:auto; top:88px; bottom:8px; }
+      #subbtn .sl { display:none; } #subbtn { padding:6px 8px; }
       #app { grid-template-columns:1fr; } #none { display:none; }
       .back, #back { display:block; font-size:18px !important; padding:4px 10px !important; }
       .open #side { display:none; }
@@ -475,6 +515,7 @@ enum RemotePage {
       clock: ['M2.6 5.2a6.2 6.2 0 1 1-.7 3.6', 'M2.2 2.2v3.2h3.2', 'M8 4.8V8l2.3 1.6'],
       tray: ['M1.8 9.2 3.6 3h8.8l1.8 6.2v3.6H1.8z', 'M1.8 9.2h3.6c.2 1.3 1.2 2 2.6 2s2.4-.7 2.6-2h3.6', 'M5 5.2h6M4.5 7.2h7'],
       chat: ['M2 3h12v8.2H7.4L4.4 14v-2.8H2z'],
+      lock: ['M4 7.2h8v6.6H4z', 'M5.6 7.2V5a2.4 2.4 0 0 1 4.8 0v2.2'],
       sidebar: ['M1.5 2.5h13v11h-13z', 'M6 2.5v11', 'M2.8 5h1.8M2.8 7h1.8'],
       folder: ['M1.6 3.4h4.6l1.4 1.8h6.8v7.6H1.6z'],
       branch: ['M4.5 5.4v5.2', 'M4.5 2.2a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 1 0 0-3.2zM4.5 10.6a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 1 0 0-3.2zM11.5 2.2a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 1 0 0-3.2z', 'M11.5 5.4c0 3-3 2.6-7 5'],
@@ -517,6 +558,7 @@ enum RemotePage {
     // 열린 세션 화면: 터미널 / 대화 / Git (세션마다 마지막으로 본 탭을 기억)
     const panes = JSON.parse(localStorage.getItem('panes') || '{}');
     let pane = 'term', git = null;
+    let subOpen = false, subSel = null, subWatch = '';
     let font = +localStorage.getItem('font') || (innerWidth <= 760 ? 12 : 13);
     let lines = new Map(), meta = null;
 
@@ -599,6 +641,7 @@ enum RemotePage {
       else if (m.t === 'error') toast(m.message);
       else if (m.t === 'term') term(m);
       else if (m.t === 'fit') fitted(m);
+      else if (m.t === 'sub') subFeed(m);
     }
 
     // ── 사이드바
@@ -640,15 +683,56 @@ enum RemotePage {
       }
       return box;
     }
-    function tabRow(t, cls) {
+    // 연주 세션은 지휘 세션의 프로필 아래에 모은다 (앱 사이드바와 같다)
+    const tabOf = id => tabs.find(t => t.id === id);
+    const groupProfile = t => (t.parent && tabOf(t.parent) || t).profile;
+    // 연주 세션을 지휘 세션 바로 아래로 (지휘 세션이 목록에 없으면 제자리)
+    function ordered(list) {
+      const ids = new Set(list.map(t => t.id)), out = [];
+      for (const t of list) if (!t.parent || !ids.has(t.parent)) { out.push(t); out.push(...list.filter(c => c.parent === t.id)); }
+      return out;
+    }
+    function tabRow(t, cls, list) {
+      const parent = t.parent && tabOf(t.parent), nested = !!(parent && list && list.includes(parent));
+      if (nested) cls = cls === 'ind1' ? 'ind2' : 'ind1';
       const b = el('button', 'row ' + t.state + (t.id === view ? ' sel' : '') + (cls ? ' ' + cls : ''));
-      const name = el('span', 'nmw'); name.append(el('b', '', t.name));
+      const name = el('span', 'nmw');
+      if (t.parent) { const l = icon('lock', t.locked ? '지휘 세션이 조종 중이라 읽기 전용이에요' : '지휘 세션이 연 연주 세션'); if (!t.locked) l.style.opacity = '.4'; name.append(l); }
+      if (t.conductor) { const c = el('span', 'cchip', '지휘'); c.title = '지휘 세션: 연주 세션을 열어 일을 맡길 수 있어요'; name.append(c); }
+      if (parent && parent.profile !== t.profile) { const pr = prof(t.profile); if (pr) name.append(el('span', 'pchip', pr.name)); }
+      name.append(el('b', '', t.name));
       if (t.remote) name.append(el('span', 'rc', '((·))'));
       if (t.art) name.append(docIcon('아티팩트 ' + t.art + '개를 올린 세션'));
       b.append(el('span', 'dot'), name, el('small', 'state', STATE[t.state]), el('small', 'sub', t.cwd));
+      if (parent && !nested) b.append(el('div', 'par', '↳ 지휘: ' + parent.name));
       if (t.waiting) b.append(el('div', 'wait', t.waiting));
       b.onclick = () => open(t.id); return b;
     }
+    // 세션 줄과 그 아래 서브에이전트 줄 (누르면 세션을 열고 서브에이전트 패널에서 보여 준다)
+    function tabRows(t, cls, list) {
+      const row = tabRow(t, cls, list), out = [row];
+      const ind = row.classList.contains('ind2') ? 'ind2' : row.classList.contains('ind1') ? 'ind1' : '';
+      for (const a of t.subs || []) {
+        const r = el('button', 'subrow' + (ind ? ' ' + ind : ''));
+        r.append(el('span', 'sic ' + a.state), el('b', '', a.title), subClock(a));
+        r.onclick = () => { if (view !== t.id) open(t.id); setPane('term'); subOpen = true; subSel = a.id; drawSub(); };
+        out.push(r);
+      }
+      return out;
+    }
+    // 서브에이전트 걸린 시간: 진행 중이면 지금까지, 끝났으면 마지막 기록까지
+    function subTime(a) {
+      const s = Math.max(0, Math.floor((a.state === 'running' ? Date.now() / 1000 : a.updated) - a.started)), p = n => String(n).padStart(2, '0');
+      return s >= 3600 ? Math.floor(s / 3600) + ':' + p(Math.floor(s % 3600 / 60)) + ':' + p(s % 60) : Math.floor(s / 60) + ':' + p(s % 60);
+    }
+    function subClock(a) {
+      const e = el('span', 'stime', subTime(a));
+      if (a.state === 'running') { e.dataset.start = a.started; }
+      return e;
+    }
+    setInterval(() => document.querySelectorAll('.stime[data-start]').forEach(e => {
+      e.textContent = subTime({ state: 'running', started: +e.dataset.start });
+    }), 1000);
     function extRows(list, pid, cls) {
       const out = [];
       if (!list.length) return out;
@@ -708,7 +792,7 @@ enum RemotePage {
       if (tree) {
         for (const p of side.profiles) {
           const key = 'p:' + p.id, isOpen = !closed.has(key);
-          const mine = tabs.filter(t => t.profile === p.id), running = mine.filter(t => t.state !== 'ended').length;
+          const mine = ordered(tabs.filter(t => groupProfile(t) === p.id)), running = mine.filter(t => t.state !== 'ended').length;
           const h = el('button', 'prof');
           h.append(el('span', 'chev' + (isOpen ? ' open' : ''), '›'), icons('pic', 'person'), el('b', '', p.name), el('span', 'n', running ? String(running) : ''));
           const a = account(p); if (a) h.append(a);
@@ -716,15 +800,15 @@ enum RemotePage {
           const u = el('div', 'prof-usage'); u.append(usage(p));
           out.push(h, u);
           if (!isOpen) continue;
-          out.push(...mine.map(t => tabRow(t, 'ind1')));
+          out.push(...mine.flatMap(t => tabRows(t, 'ind1', mine)));
           out.push(...extRows(side.ext.filter(x => x.profile === p.id), p.id, 'ind1'));
           out.push(histRow(p, false, 'ind1'), histRow(p, true, 'ind1'));
         }
       } else {
         const p = prof(filter) || side.profiles.find(p => p.default) || side.profiles[0];
         if (p) { const a = account(p); if (a) top.append(a); top.append(usage(p)); }
-        const mine = filter ? tabs.filter(t => t.profile === filter) : tabs;
-        out.push(el('h2', '', '세션'), ...mine.map(t => tabRow(t)));
+        const mine = ordered(filter ? tabs.filter(t => groupProfile(t) === filter || t.profile === filter) : tabs);
+        out.push(el('h2', '', '세션'), ...mine.flatMap(t => tabRows(t, '', mine)));
         if (!mine.length) out.push(el('div', 'empty', '열린 세션이 없어요'));
         const ext = filter ? side.ext.filter(x => x.profile === filter) : side.ext;
         if (ext.length) { out.push(el('h2', '', '다른 터미널에서 실행 중')); out.push(...extRows(ext, p ? p.id : '', '').slice(1)); }
@@ -956,6 +1040,7 @@ enum RemotePage {
       // 세션을 옮기면 서버가 이전 세션을 원래 크기로 돌려 놓는다. 맞춤을 켜 뒀으면 새 세션을 맞춘다
       if (fresh) { own = false; zoom = 1; fitButton(); }
       if (view !== id) git = null;
+      if (view !== id) { subOpen = false; subSel = null; }
       view = id; browse = null; lines = new Map(); meta = null; $('screen').replaceChildren(); keepAwake();
       document.body.classList.remove('single', 'reading');
       mode('term'); drawSide(); state();
@@ -967,17 +1052,83 @@ enum RemotePage {
       pane = p; if (view) { panes[view] = p; localStorage.setItem('panes', JSON.stringify(panes)); }
       document.querySelectorAll('#panes button').forEach(b => b.classList.toggle('on', b.dataset.p === p));
       $('term').hidden = p !== 'term'; $('wconv-wrap').hidden = p !== 'conv'; $('wgit').hidden = p !== 'git';
-      $('keys').hidden = p !== 'term'; $('form').hidden = p === 'git';
+      inputs();
       for (const id of ['fit', 'smaller', 'bigger']) $(id).hidden = p !== 'term';
       send({ t: 'follow', id: p === 'conv' ? view : '' });
       if (p === 'conv') { $('wconv').replaceChildren(el('div', 'note', '읽는 중…')); }
       if (p === 'git') gitOpen();
       if (p === 'term') { scale(); if (fitOn || own) sendFit(fitOn && !own); }
+      drawSub();
     }
     document.querySelectorAll('#panes button').forEach(b => b.onclick = () => setPane(b.dataset.p));
+    // 읽기 전용 연주 세션은 입력창·키 줄을 숨긴다 (서버도 입력을 받지 않는다)
+    function inputs() {
+      const t = tabOf(view), locked = !!(t && t.locked);
+      $('keys').hidden = pane !== 'term' || locked; $('form').hidden = pane === 'git' || locked;
+    }
+    // 연주 세션 배너 (앱 터미널 위 배너와 같은 문구)
+    function drawChild(t) {
+      const parent = t && t.parent && tabOf(t.parent);
+      $('child').hidden = !(t && t.parent);
+      if (!t || !t.parent) return;
+      const pn = '‘' + (parent ? parent.name : '') + '’';
+      let msg = t.manual ? '직접 조작 중이에요. 지휘 세션 ' + pn + ' 의 지시와 겹치지 않게 조심하세요.'
+        : t.state === 'waiting' ? (t.waiting || '확인 요청') + ' · 지휘 세션 ' + pn + ' 에서 답을 기다리는 중이에요.'
+        : '지휘 세션 ' + pn + ' 이 조종 중이라 읽기 전용이에요.';
+      if (t.queue) msg += ' · 대기 지시 ' + t.queue + '개';
+      $('child-msg').textContent = msg;
+      $('child-parent').hidden = !parent;
+      $('child-parent').onclick = () => parent && open(parent.id);
+      $('child-manual').textContent = t.manual ? '읽기 전용으로' : '직접 조작';
+      $('child-manual').onclick = () => send({ t: 'manual', id: t.id, on: !t.manual });
+    }
+    // ── 서브에이전트 패널 (터미널 위 오른쪽에 뜬다)
+    function drawSub() {
+      const t = tabOf(view), subs = (t && t.subs) || [];
+      const run = subs.filter(a => a.state === 'running').length;
+      const btn = $('subbtn');
+      btn.hidden = !subs.length;
+      btn.replaceChildren(el('span', 'sic ' + (run ? 'running' : 'done')), el('span', 'sl', '서브에이전트'), el('span', '', run ? String(run) : ''));
+      if (!subs.length) subOpen = false;
+      const on = subOpen && pane === 'term';
+      btn.classList.toggle('on', on);
+      $('subp').hidden = !on;
+      if (!on) { if (subWatch) { subWatch = ''; send({ t: 'sub', id: '', agent: '' }); } return; }
+      if (!subs.some(a => a.id === subSel)) {
+        const live = subs.filter(a => a.state === 'running').sort((a, b) => b.updated - a.updated)[0];
+        subSel = (live || subs[subs.length - 1]).id;
+      }
+      const rest = subs.length - run;
+      $('subcount').textContent = [run ? '진행 ' + run : '', rest ? '끝남 ' + rest : ''].filter(Boolean).join(' · ');
+      $('sublist').replaceChildren(...subs.map(a => {
+        const r = el('button', 'srow' + (a.id === subSel ? ' sel' : ''));
+        r.append(el('span', 'sic ' + a.state), el('b', '', a.title), subClock(a), el('small', '', (a.state === 'stopped' ? '멈춤 · ' : '') + (a.last || '')));
+        r.onclick = () => { subSel = a.id; drawSub(); };
+        return r;
+      }));
+      const key = view + '/' + subSel;
+      if (subWatch !== key) { subWatch = key; $('subfeed').replaceChildren(el('div', 'note', '읽는 중…')); send({ t: 'sub', id: view, agent: subSel }); }
+    }
+    function subFeed(m) {
+      if (m.id !== view || m.agent !== subSel) return;
+      const box = $('subfeed'), atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 30 || box.querySelector('.note');
+      const LBL = { task: '받은 지시', report: '결과 보고' };
+      box.replaceChildren(...m.items.map(e => {
+        const d = el('div', 'se ' + e.k);
+        if (LBL[e.k]) d.append(el('span', 'lbl', LBL[e.k]));
+        d.append(document.createTextNode(e.s));
+        if (e.k === 'result') d.onclick = () => d.classList.toggle('open');
+        return d;
+      }));
+      if (!m.items.length) box.append(el('div', 'note', '아직 기록이 없어요'));
+      if (atBottom) box.scrollTop = box.scrollHeight;
+    }
+    $('subbtn').onclick = () => { if (pane !== 'term') setPane('term'); subOpen = !subOpen; drawSub(); };
+    $('subx').onclick = () => { subOpen = false; drawSub(); };
     function state() {
       const t = tabs.find(t => t.id === view);
       $('title').textContent = t ? t.name : '';
+      drawChild(t); inputs(); drawSub();
       $('ended').hidden = !t || t.state !== 'ended';
       if (view && !t && tabs.length && !opening) setTimeout(() => { if (view && !tabs.some(t => t.id === view)) { toast('세션이 닫혔어요.'); leave(); } }, 1500);
     }
