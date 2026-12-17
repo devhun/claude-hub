@@ -32,6 +32,7 @@ struct MarkdownWebView: NSViewRepresentable {
         if Paths.isTest, web.responds(to: keepDrawing) { web.setValue(false, forKey: "windowOcclusionDetectionEnabled") }
         context.coordinator.web = web
         Self.current = web
+        files.find.attach(web: web)
         web.load(URLRequest(url: URL(string: Self.scheme + "://app/index.html")!))
         return web
     }
@@ -42,6 +43,7 @@ struct MarkdownWebView: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ web: WKWebView, coordinator: Coordinator) {
+        coordinator.files?.find.detach(web)
         web.configuration.userContentController.removeScriptMessageHandler(forName: "md")
     }
 
@@ -69,6 +71,8 @@ struct MarkdownWebView: NSViewRepresentable {
             web.callAsyncJavaScript("render(text, path, anchor, keep)",
                                     arguments: ["text": w.text, "path": w.path, "anchor": anchor, "keep": keep],
                                     in: nil, in: .page, completionHandler: nil)
+            // 찾기 칸이 열려 있으면 다시 그린 글에서 다시 찾는다
+            files?.find.refresh()
         }
 
         func userContentController(_ c: WKUserContentController, didReceive message: WKScriptMessage) {

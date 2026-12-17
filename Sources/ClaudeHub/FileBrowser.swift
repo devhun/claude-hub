@@ -13,6 +13,8 @@ struct FileNode: Identifiable, Hashable {
 enum FileContent {
     case code(String)
     case markdown(String)
+    /// HTML. 웹 화면으로 미리 보거나 원문을 고친다
+    case html(String)
     /// 그림. SVG 는 원문도 볼 수 있다
     case image(NSImage, source: String?)
     /// PDF. 쪽을 넘기며 본다
@@ -24,7 +26,7 @@ enum FileContent {
     var modes: [FileMode] {
         switch self {
         case .code: [.source, .hex]
-        case .markdown: [.view, .source, .hex]
+        case .markdown, .html: [.view, .source, .hex]
         case .image(_, let s): s == nil ? [.view, .hex] : [.view, .source, .hex]
         case .pdf: [.view, .hex]
         case .binary: [.hex]
@@ -61,6 +63,20 @@ final class FileBrowser: ObservableObject {
     /// 잠깐 띄우는 안내 (없는 파일로 가는 링크 등)
     @Published private(set) var notice: String?
     @Published var mode = FileMode.view { didSet { if let p = shown?.path { modes[p] = mode } } }
+    /// Markdown·PDF 보기의 찾기 (⌘F)
+    let find = PreviewFind()
+    /// HTML 미리보기에서 페이지 스크립트를 실행할지 (기본은 끔. Quick Look 처럼 모양만 본다)
+    @Published var htmlScripts = false
+    /// 지금 화면에서 ⌘F 찾기를 쓸 수 있는가 (Markdown 보기·PDF. 코드·원문은 편집기의 찾기를 쓴다)
+    var findable: Bool {
+        guard let c = shown?.content, mode == .view else { return false }
+        switch c {
+        case .markdown: return MarkdownWebView.available
+        case .html: return PreviewFind.script != nil
+        case .pdf: return true
+        default: return false
+        }
+    }
     /// 파일마다 고른 보기 방식 (탭을 오가도 지킨다)
     private var modes: [String: FileMode] = [:]
     /// 열린 파일 탭. 고정하지 않은 탭(미리보기)은 하나뿐이고 다음 파일이 그 자리를 쓴다
@@ -348,7 +364,9 @@ final class FileBrowser: ObservableObject {
             return (stamp, .image(img, source: ext == "svg" ? String(decoding: data, as: UTF8.self) : nil))
         }
         guard let text = decode(data) else { return (stamp, .binary) }
-        return (stamp, ["md", "markdown"].contains(ext) ? .markdown(text) : .code(text))
+        if ["md", "markdown"].contains(ext) { return (stamp, .markdown(text)) }
+        if ["html", "htm", "xhtml"].contains(ext) { return (stamp, .html(text)) }
+        return (stamp, .code(text))
     }
 
     /// decode 의 반대: 원래 데이터와 같은 인코딩으로 바꾼다. 원래 파일이 없거나 비었으면 UTF-8. 그 인코딩으로 못 쓰면 nil

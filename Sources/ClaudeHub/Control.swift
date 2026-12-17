@@ -185,6 +185,21 @@ enum Control {
                     self.report("file \(t.files.selected ?? "nil") tabs=\(t.files.tabs.map { ($0.path == t.files.selected ? "*" : "") + ($0.path as NSString).lastPathComponent + ($0.pinned ? "" : "~") }.joined(separator: ",")) mode=\(t.files.mode.rawValue) rows=\(t.files.rows.count) ready=\(v.ready) lang=\(v.language) error=\(v.error ?? "-")")
                 }
             }
+        case "find":
+            // 파일 탭 Markdown·HTML·PDF 보기의 찾기 (id=탭, q=찾을 글, step=1|-1, close=1, scripts=1|0 은 HTML 스크립트 켜기)
+            if let t = model.tabs.first(where: { $0.id == info["id"] }) {
+                let f = t.files.find
+                if let s = info["scripts"] { t.files.htmlScripts = s == "1" }
+                if info["close"] == "1" { f.close() }
+                else {
+                    if !f.open { f.show() }
+                    if let q = info["q"] { f.query = q; f.search(scroll: true) }
+                    if let d = info["step"].flatMap(Int.init) { f.step(d) }
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                    self.report("find findable=\(t.files.findable) open=\(f.open) \(f.index)/\(f.total)")
+                }
+            }
         case "input":
             // 창에 입력을 보낸다 (button=3|4 마우스 엄지 버튼, key=자판 번호 를 ⌘ 와 함께, mod=control|shift)
             if let w = NSApp.windows.first(where: { $0.isVisible && $0.frame.width > 600 }) {

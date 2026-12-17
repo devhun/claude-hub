@@ -123,7 +123,10 @@ struct SessionFilePane: View {
             VStack(spacing: 0) {
                 FileHeader(files: files, title: relative(path), content: content, size: stamp.size)
                 Divider()
-                if files.mode == .hex, content.modes.contains(.hex) { HexView(path: path, stamp: stamp) } else { body(of: content, path: path) }
+                if files.mode == .hex, content.modes.contains(.hex) { HexView(path: path, stamp: stamp) } else {
+                    body(of: content, path: path)
+                        .overlay(alignment: .topTrailing) { if files.findable { PreviewFindBar(find: files.find) } }
+                }
             }
         } else {
             center(files.selected == nil ? "왼쪽에서 파일을 고르세요" : "읽는 중…")
@@ -137,9 +140,12 @@ struct SessionFilePane: View {
             if files.mode == .source { code(path, s) }
             else if MarkdownWebView.available { MarkdownWebView(text: s, path: path, files: files) }
             else { MarkdownFileView(text: s, path: path).id(path) }
+        case .html(let s):
+            if files.mode == .source { code(path, s) }
+            else { HTMLFileView(path: path, text: s, root: files.root, scripts: files.htmlScripts, files: files).id(files.htmlScripts) }
         case .image(let img, let s):
             if files.mode == .source, let s { code(path, s) } else { ImageFileView(image: img) }
-        case .pdf(let doc): PDFFileView(document: doc)
+        case .pdf(let doc): PDFFileView(document: doc, find: files.find)
         case .binary: EmptyView()
         case .notice(let s): center(s)
         }
@@ -260,6 +266,11 @@ private struct FileHeader: View {
                 .help("\(s.name) 언어 서버: \(s.program)")
                 .accessibilityLabel("\(s.name) 언어 서버 \(servers.activity[s.id] ?? "켜짐")")
             }
+            if case .html = content, files.mode == .view {
+                Toggle(isOn: $files.htmlScripts) { Label("스크립트", systemImage: "curlybraces") }
+                    .toggleStyle(.button).controlSize(.small)
+                    .help(files.htmlScripts ? "페이지 스크립트를 실행하고 있어요. 누르면 끕니다" : "페이지 스크립트는 꺼 두었어요 (모양만 보기). 누르면 실행합니다")
+            }
             Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             if content.modes.count > 1 {
                 Picker("보기 방식", selection: $files.mode) {
@@ -276,6 +287,7 @@ private struct FileHeader: View {
         switch content {
         case .code: if !code.language.isEmpty { parts.append(code.language) }
         case .markdown: parts.append("Markdown")
+        case .html: parts.append("HTML")
         case .image(let img, _): if let s = ImageFileView.pixels(img) { parts.append("\(Int(s.width)) × \(Int(s.height))") }
         case .pdf(let doc): parts.append("PDF · \(doc.pageCount)쪽")
         case .binary: parts.append("바이너리")
@@ -433,6 +445,9 @@ private struct FilePaneInput: NSViewRepresentable {
                 switch (e.modifierFlags.intersection([.command, .shift, .option, .control]), e.keyCode) {
                 case (.command, 33): files.go(-1)                        // ⌘[
                 case (.command, 30): files.go(1)                         // ⌘]
+                case (.command, 3) where files.findable: files.find.show()          // ⌘F (Markdown·PDF 보기)
+                case (.command, 5) where files.findable: files.find.step(1)         // ⌘G
+                case ([.command, .shift], 5) where files.findable: files.find.step(-1) // ⇧⌘G
                 case (.control, 48): files.step(1)                       // ⌃Tab
                 case ([.control, .shift], 48): files.step(-1)            // ⌃⇧Tab
                 case (.command, 13):                                     // ⌘W. 열린 탭이 없으면 원래대로 창을 닫는다
@@ -470,9 +485,10 @@ private struct RowMarker: NSViewRepresentable {
     }
 }
 
-/// PDF 를 쪽을 이어 보여 준다. 창 너비에 맞추고, 확대·축소·글 선택·검색(⌘F 는 PDFKit 기본)이 된다
+/// PDF 를 쪽을 이어 보여 준다. 창 너비에 맞추고, 확대·축소·글 선택·찾기(⌘F, PreviewFind)가 된다
 private struct PDFFileView: NSViewRepresentable {
     let document: PDFDocument
+    let find: PreviewFind
 
     func makeNSView(context: Context) -> PDFView {
         let v = PDFView()
@@ -481,6 +497,8 @@ private struct PDFFileView: NSViewRepresentable {
         v.displaysPageBreaks = true
         v.backgroundColor = .windowBackgroundColor
         v.document = document
+        find.attach(pdf: v)
+        find.refresh()
         return v
     }
 
@@ -490,6 +508,7 @@ private struct PDFFileView: NSViewRepresentable {
         let page = v.currentPage.flatMap { v.document?.index(for: $0) } ?? 0
         v.document = document
         if let p = document.page(at: min(page, max(document.pageCount - 1, 0))) { v.go(to: p) }
+        find.refresh()
     }
 }
 
