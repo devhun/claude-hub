@@ -1383,13 +1383,16 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
         }
         updateBadge()
         guard !watching else { return }
+        // 연주 세션의 완료·실패는 지휘 세션이 받아 정리하므로 알리지 않는다. 지휘 세션이 끝날 때 한 번만 알린다
+        // (직접 조작 중이면 사용자가 맡은 것이니 알린다)
+        let quiet = tab.parentId != nil && !tab.manual
         switch event {
-        case "Stop" where notifyDone:
+        case "Stop" where notifyDone && !quiet:
             Notifier.shared.post(title: "✅ 작업 완료 · \(tab.displayName)", subtitle: promptLine(tab),
                                  body: info["reply"].flatMap(replyPreview).map { "🤖 " + $0 } ?? "📁 " + shortPath(tab.cwd), tabId: tab.id)
             // 웹 푸시는 잠금 화면에 보이므로 요청·답변 내용은 넣지 않는다
             RemoteHub.shared.notify("done", tab: tab, title: "✅ 작업 완료 · \(tab.displayName)", body: "작업을 마쳤어요.")
-        case "StopFailure" where notifyDone:
+        case "StopFailure" where notifyDone && !quiet:
             Notifier.shared.post(title: "❌ 작업 실패 · \(tab.displayName)", subtitle: promptLine(tab),
                                  body: "📁 " + shortPath(tab.cwd), tabId: tab.id)
             RemoteHub.shared.notify("failed", tab: tab, title: "❌ 작업 실패 · \(tab.displayName)", body: "작업이 실패했어요.")
