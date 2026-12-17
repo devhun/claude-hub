@@ -890,10 +890,11 @@ final class RemoteClient {
             model.reopen(t)
             opened(t)
         case "key":
-            guard let tab, tab.running, let k = m["k"] as? String else { return }
+            // 지휘 세션이 부리는 연주 세션은 읽기 전용
+            guard let tab, tab.running, !tab.locked, let k = m["k"] as? String else { return }
             RemoteInput.key(k, to: tab.terminal)
         case "text":
-            guard let tab, tab.running, let s = m["s"] as? String else { return }
+            guard let tab, tab.running, !tab.locked, let s = m["s"] as? String else { return }
             RemoteInput.text(s, enter: m["enter"] as? Bool ?? false, now: m["now"] as? Bool ?? false, to: tab.terminal)
         case "fit":
             guard let tab else { return }

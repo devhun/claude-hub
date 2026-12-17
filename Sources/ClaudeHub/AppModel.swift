@@ -11,8 +11,8 @@ final class SessionTab: ObservableObject, Identifiable {
     @Published var terminalTitle: String?
     /// Claude 가 붙인 세션 이름 (~/.claude/sessions)
     @Published var liveName: String?
-    @Published var running = false
-    @Published var activity: Activity = .idle
+    @Published var running = false { didSet { updateLock() } }
+    @Published var activity: Activity = .idle { didSet { updateLock() } }
     @Published var waitingMessage: String?
     /// 마지막으로 보낸 요청 (알림 문구용)
     var lastPrompt: String?
@@ -48,6 +48,39 @@ final class SessionTab: ObservableObject, Identifiable {
         let p = ShellPanel(); shellPanel = p; return p
     }
     @MainActor func closeShells() { shellPanel?.closeAll() }
+    // MARK: 오케스트레이션
+    /// 지휘 세션: 실행할 때 Claude Hub 지휘 도구(MCP)를 붙인다
+    @Published var conductor = false
+    /// 지휘 세션을 띄울 때마다 새로 만드는 토큰 (MCP 서버가 앱에 요청할 때 확인)
+    var conductorToken: String?
+    /// 이 세션을 연 지휘 세션의 탭 id. 연주 세션은 터미널이 읽기 전용이다
+    @Published var parentId: String? { didSet { updateLock() } }
+    /// 연주 세션에서 사용자가 '직접 조작' 을 눌러 입력을 연 상태
+    @Published var manual = false { didSet { updateLock() } }
+    /// 지휘 세션이 붙인 이름
+    @Published var assignedName: String?
+    /// 처음 띄울 때 넣을 지시 (실행 인자로 넘기고 지운다)
+    var initialTask: String?
+    /// 마지막 답변 (Stop 훅)과 실패 여부
+    var lastReply: String?
+    var lastStopFailed = false
+    /// 작업을 마친 횟수·입력 필요가 된 횟수와 지휘 세션에 알린 횟수
+    var doneSeq = 0, reportedDone = 0, waitSeq = 0, reportedWait = 0
+    var reportedEnd = false
+    /// 작업 중에 받은 지시 (끝나면 하나씩 넣는다)
+    @Published var taskQueue: [String] = []
+    /// 프로세스가 끝나면 다시 띄운다 (지휘 켜기·끄기)
+    var restartPending = false
+    /// 폴더 신뢰 확인 창이 떠 있다 (훅이 돌기 전이라 화면 글자로 알아챈다)
+    var trustPrompt = false
+    /// 연주 세션 터미널을 읽기 전용으로 둘지. 입력이 필요할 때는 사용자가 답할 수 있게 연다
+    @Published private(set) var locked = false
+    private func updateLock() {
+        // 확인 창도 지휘 세션이 사용자에게 물어 답하니 연주 세션은 늘 잠가 둔다 (직접 조작으로만 연다)
+        let v = parentId != nil && !manual && running
+        if v != locked { locked = v }
+    }
+
     /// 이 세션이 띄운 서브에이전트 (이번 요청 뒤 것과 아직 진행 중인 것). SubagentWatcher 가 채운다
     @Published var subagents: [Subagent] = []
     /// 서브에이전트별 기록 (패널 아래쪽)
@@ -84,6 +117,7 @@ final class SessionTab: ObservableObject, Identifiable {
     }
 
     var displayName: String {
+        if let n = assignedName, !n.isEmpty { return n }
         if let n = liveName, !n.isEmpty { return n }
         // Claude 는 터미널 제목 앞에 진행 표시 기호를 붙인다 → 글자부터 자른다
         if let t = terminalTitle?.drop(while: { !$0.isLetter && !$0.isNumber }), !t.isEmpty { return String(t) }
@@ -399,6 +433,7 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
         loadUsage()
         startUsagePolling()
         SubagentWatcher.shared.start()
+        Orchestra.shared.start()
         timer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.refreshLive()
@@ -473,9 +508,14 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
             guard profiles.contains(where: { $0.id == pid }) else { continue }
             let tab = SessionTab(id: s.id, sessionId: s.sessionId, cwd: s.cwd, profileId: pid)
             tab.wantRemote = s.remote ?? false
+            tab.conductor = s.conductor ?? false
+            tab.parentId = s.parentId
+            tab.assignedName = s.name
             tabs.append(tab)
             start(tab)
         }
+        // 지휘 세션이 없어진 연주 세션은 보통 세션으로 푼다
+        for t in tabs where t.parentId != nil && !tabs.contains(where: { $0.id == t.parentId && $0.conductor }) { t.parentId = nil }
         // 복원이 끝나기 전에는 저장하지 않는다 (빈 목록으로 덮어쓰지 않도록)
         ready = true
         refreshLive()
@@ -872,6 +912,27 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
         let resume = Transcript.exists(sessionId: tab.sessionId, in: profile.projectsDir)
         var args = resume ? ["--resume", tab.sessionId] : ["--session-id", tab.sessionId]
         if tab.wantRemote { args.append("--remote-control") }
+        if tab.conductor {
+            // 지휘 도구: 앱 실행 파일을 MCP 서버로 띄운다. 토큰은 띄울 때마다 새로
+            let token = UUID().uuidString
+            tab.conductorToken = token
+            let config: [String: Any] = ["mcpServers": [OrchestraMCP.server: [
+                "type": "stdio",
+                "command": Bundle.main.executablePath ?? CommandLine.arguments[0],
+                "args": [OrchestraMCP.flag],
+                "env": ["CLAUDE_HUB_SOCKET": Orchestra.socketPath, "CLAUDE_HUB_CONDUCTOR": token],
+            ]]]
+            if let d = try? JSONSerialization.data(withJSONObject: config), let json = String(data: d, encoding: .utf8) {
+                // 폴더 신뢰(trust_folder)만 빼고 미리 허락한다. 그 도구는 지휘 세션에서 사용자가 권한 확인 창으로 허락해야 실행된다
+                let allowed = OrchestraMCP.tools.compactMap { $0["name"] as? String }
+                    .filter { !OrchestraMCP.needsApproval.contains($0) }
+                    .map { "mcp__\(OrchestraMCP.server)__\($0)" }
+                args += ["--mcp-config", json, "--allowedTools", allowed.joined(separator: ",")]
+            }
+        }
+        // 연주 세션의 첫 지시는 실행 인자로 넘긴다 (막 뜬 터미널에 입력하면 꼬일 수 있다)
+        if !resume, let task = tab.initialTask { args += ["--", task] }
+        tab.initialTask = nil
         var env = claude.environment
         env.merge(profile.environment) { _, new in new }
         env["CLAUDE_HUB_TAB"] = tab.id
@@ -968,7 +1029,18 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
             }
             return
         }
-        if tab.running {
+        let kids = children(of: tab)
+        if !kids.isEmpty {
+            // 지휘 세션을 닫으면 연주 세션도 함께 닫는다 (지휘 없이 남은 연주 세션이 생기지 않게)
+            let alert = NSAlert()
+            alert.messageText = "‘\(tab.displayName)’ 지휘 세션을 닫을까요?"
+            alert.informativeText = "이 세션이 연 연주 세션 \(kids.count)개도 함께 닫혀요."
+            alert.addButton(withTitle: "함께 닫기")
+            alert.addButton(withTitle: "취소")
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            kids.forEach(closeChild)
+            if tab.running { tab.terminal.terminate() }
+        } else if tab.running {
             let alert = NSAlert()
             alert.messageText = "‘\(tab.displayName)’ 세션을 닫을까요?"
             alert.informativeText = "실행 중인 Claude 를 종료합니다. 닫은 세션은 다음 실행 때 다시 열지 않습니다."
@@ -1002,14 +1074,17 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
         selectedId = list[(i + offset + list.count) % list.count].id
     }
 
+    /// ⌘1~9 로 고를 세션: 연주 세션은 지휘 세션을 따라다니니 번호에서 뺀다
+    var numberedTabs: [SessionTab] { visibleTabs.filter { $0.parentId == nil } }
+
     func select(index: Int) {
-        let list = visibleTabs
+        let list = numberedTabs
         if list.indices.contains(index) { selectedId = list[index].id }
     }
 
     private func focusSelected() {
         // Git 탭을 보고 있으면 숨은 터미널이 키 입력을 가져가지 않게 둔다
-        guard let tab = selected, tab.pane == .terminal else { return }
+        guard let tab = selected, tab.pane == .terminal, !tab.locked else { return }
         let t = tab.terminal
         DispatchQueue.main.async { t.window?.makeFirstResponder(t) }
     }
@@ -1054,7 +1129,8 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
             tabs: tabs.map {
                 TabState(id: $0.id, sessionId: $0.sessionId, cwd: $0.cwd, open: $0.ended == nil,
                          remote: $0.wantRemote ? true : nil,
-                         profileId: $0.profileId == Profile.defaultId ? nil : $0.profileId)
+                         profileId: $0.profileId == Profile.defaultId ? nil : $0.profileId,
+                         conductor: $0.conductor ? true : nil, parentId: $0.parentId, name: $0.assignedName)
             },
             selectedId: selectedId,
             recentDirs: recentDirs(for: Profile.defaultId),
@@ -1101,6 +1177,14 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
             guard let tab = self.tab(for: source) else { return }
             tab.running = false
             guard !self.quitting else { return }
+            // 지휘 켜기·끄기로 다시 띄우는 중
+            if tab.restartPending {
+                tab.restartPending = false
+                tab.terminal.feed(text: "\r\n")
+                self.start(tab)
+                self.save()
+                return
+            }
             let state = Registry.load().sessions[tab.sessionId]?.state
             tab.ended = (state == nil || state == .open) ? .killed : state
             tab.activity = .idle
@@ -1118,6 +1202,119 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
             self.updateBadge()
             self.refreshRecent()
         }
+    }
+
+    // MARK: - 오케스트레이션
+
+    /// 이 지휘 세션이 연 연주 세션
+    func children(of tab: SessionTab) -> [SessionTab] { tabs.filter { $0.parentId == tab.id } }
+
+    /// 사이드바에서 세션이 속할 프로필: 연주 세션은 프로필이 달라도 지휘 세션 쪽에 붙는다
+    func sidebarProfile(_ t: SessionTab) -> String {
+        t.parentId.flatMap { id in tabs.first { $0.id == id }?.profileId } ?? t.profileId
+    }
+
+    /// 사이드바에 보일 세션 (nil = 전체). 프로필로 걸러 보면 그 프로필 세션과, 그 프로필 지휘 세션의 연주 세션
+    func sidebarTabs(profileId: String?) -> [SessionTab] {
+        ordered(tabs.filter { profileId == nil || sidebarProfile($0) == profileId || $0.profileId == profileId })
+    }
+
+    /// 사이드바 순서: 연주 세션을 지휘 세션 바로 아래로 모은다 (지휘 세션이 목록에 없으면 제자리)
+    func ordered(_ list: [SessionTab]) -> [SessionTab] {
+        let ids = Set(list.map(\.id))
+        var out: [SessionTab] = []
+        for t in list where t.parentId == nil || !ids.contains(t.parentId!) {
+            out.append(t)
+            out += list.filter { $0.parentId == t.id }
+        }
+        return out
+    }
+
+    /// 지휘 세션으로 새로 연다
+    func newConductorSession(in dir: String, profile: Profile? = nil) {
+        let p = profile ?? newSessionProfile
+        if redirectToLogin(p) { return }
+        let tab = SessionTab(sessionId: UUID().uuidString.lowercased(), cwd: dir, profileId: p.id)
+        tab.conductor = true
+        tabs.append(tab)
+        addRecent(dir, profileId: p.id)
+        start(tab)
+        selectedId = tab.id
+        save()
+    }
+
+    func chooseFolderAndCreateConductor() {
+        let p = newSessionProfile
+        if redirectToLogin(p) { return }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.prompt = "여기서 지휘 세션 시작"
+        panel.message = "지휘 세션을 시작할 폴더를 고르세요. 지휘 세션은 연주 세션을 열어 일을 맡길 수 있어요"
+        if let last = recentDirs(for: p.id).first { panel.directoryURL = URL(fileURLWithPath: last) }
+        if panel.runModal() == .OK, let url = panel.url { newConductorSession(in: url.path, profile: p) }
+    }
+
+    /// 지휘 켜기·끄기. 실행 중이면 --resume 으로 다시 띄워 도구를 붙이거나 뗀다 (대화는 이어진다)
+    func setConductor(_ tab: SessionTab, _ on: Bool) {
+        guard tab.conductor != on, tab.parentId == nil else { return }
+        // 연주 세션이 남아 있으면 지휘를 끌 수 없다 (지휘 없이 남은 연주 세션이 생기지 않게)
+        if !on, !children(of: tab).isEmpty { return }
+        tab.conductor = on
+        if tab.running {
+            tab.restartPending = true
+            tab.terminal.terminate()
+        } else {
+            reopen(tab)
+        }
+        save()
+    }
+
+    /// 지휘 세션이 연주 세션을 연다. 지휘 세션 아래(마지막 연주 세션 뒤)에 붙인다
+    @discardableResult
+    func openChild(of parent: SessionTab, folder: String, profile: Profile, task: String?, name: String?) -> SessionTab {
+        let tab = SessionTab(sessionId: UUID().uuidString.lowercased(), cwd: folder, profileId: profile.id)
+        tab.parentId = parent.id
+        tab.initialTask = task
+        tab.assignedName = name
+        let anchor = tabs.lastIndex { $0.parentId == parent.id } ?? tabs.firstIndex { $0 === parent } ?? tabs.count - 1
+        tabs.insert(tab, at: min(anchor + 1, tabs.count))
+        start(tab)
+        // 첫 지시가 실행 인자로 들어가 바로 일을 시작한다
+        if tab.running, task != nil { tab.activity = .working }
+        save()
+        return tab
+    }
+
+    /// 열려 있는 일반 세션을 지휘 세션 아래 연주 세션으로 넣을 수 있는지. 안 되면 이유
+    func attachBlock(_ tab: SessionTab, to parent: SessionTab) -> String? {
+        guard parent.conductor, parent.id != tab.id, tab.parentId == nil, !tab.conductor else { return "넣을 수 없는 세션" }
+        if tab.running, children(of: parent).filter(\.running).count >= Orchestra.maxChildren {
+            return "연주 세션 \(Orchestra.maxChildren)개가 다 찼어요"
+        }
+        return nil
+    }
+
+    /// 사용자가 고른 일반 세션을 지휘 세션 아래로 넣는다. 다시 띄우지 않고 묶기만 한다
+    func attach(_ tab: SessionTab, to parent: SessionTab) {
+        guard attachBlock(tab, to: parent) == nil, let from = tabs.firstIndex(where: { $0 === tab }) else { return }
+        // 넣기 전 일은 지휘 세션 소식으로 알리지 않는다 (지금 입력을 기다리는 중이면 알린다)
+        tab.reportedDone = tab.doneSeq
+        if !(tab.running && tab.activity == .waiting) { tab.reportedWait = tab.waitSeq }
+        tab.reportedEnd = !tab.running
+        tabs.remove(at: from)
+        let anchor = tabs.lastIndex { $0.parentId == parent.id } ?? tabs.firstIndex { $0 === parent } ?? tabs.count - 1
+        tabs.insert(tab, at: min(anchor + 1, tabs.count))
+        tab.manual = false
+        tab.parentId = parent.id
+        save()
+        updateBadge()
+    }
+
+    /// 묻지 않고 연주 세션을 끝내고 닫는다
+    func closeChild(_ tab: SessionTab) {
+        if tab.running { tab.terminal.terminate() }
+        remove(tab)
     }
 
     /// 확인 없이 탭을 목록에서 뺀다
@@ -1157,9 +1354,18 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
             tab.sessionId = sid
             save()
         }
+        let before = tab.activity
         if let r = Registry.load().sessions[sid] {
             tab.activity = r.activity
             tab.waitingMessage = r.waitingMessage
+        }
+        // 오케스트레이션: 지휘 세션의 wait 가 알아채도록 센다
+        if tab.activity == .waiting, before != .waiting { tab.waitSeq += 1 }
+        if event == "Stop" || event == "StopFailure" {
+            if event == "Stop" { tab.lastReply = info["reply"] }
+            tab.lastStopFailed = event == "StopFailure"
+            tab.doneSeq += 1
+            Orchestra.shared.childStopped(tab)
         }
         updateBadge()
 
@@ -1425,7 +1631,7 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
         updateBadge()
     }
 
-    private func updateBadge() {
+    func updateBadge() {
         let n = attentionCount + (testBadge ? 1 : 0)
         NSApp.dockTile.badgeLabel = n > 0 ? "\(n)" : nil
         objectWillChange.send()

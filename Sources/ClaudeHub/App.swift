@@ -67,7 +67,7 @@ private struct HubCommands: Commands {
             ForEach(1..<10) { i in
                 Button("세션 \(i)") { model.select(index: i - 1) }
                     .keyboardShortcut(KeyEquivalent(Character("\(i)")))
-                    .disabled(model.visibleTabs.count < i)
+                    .disabled(model.numberedTabs.count < i)
             }
         }
     }

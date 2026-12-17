@@ -163,12 +163,13 @@ enum RemoteInput {
 
     /// 글을 넣고, 원하면 조금 뒤 엔터를 보낸다 (한꺼번에 보내면 엔터가 글의 줄바꿈으로 처리될 수 있다)
     @MainActor
-    static func text(_ raw: String, enter: Bool, now: Bool = false, to t: LocalProcessTerminalView) {
+    /// enterDelay: 글을 넣고 엔터까지 기다릴 시간. 너무 빠르면 Claude Code 가 붙여넣기의 일부로 보고 제출하지 않는다
+    static func text(_ raw: String, enter: Bool, now: Bool = false, enterDelay: Double = 0.12, to t: LocalProcessTerminalView) {
         let s = String(String.UnicodeScalarView(raw.replacingOccurrences(of: "\r\n", with: "\n").unicodeScalars.filter {
             $0 == "\n" || $0 == "\t" || !($0.value < 0x20 || (0x7f...0x9f).contains($0.value))
         }))
         if s.contains("\n") { t.pasteText(s) } else if !s.isEmpty { t.send(txt: s) }
         guard enter else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + (s.isEmpty ? 0 : 0.12)) { [weak t] in t?.send(txt: now ? ctrlEnter : "\r") }
+        DispatchQueue.main.asyncAfter(deadline: .now() + (s.isEmpty ? 0 : enterDelay)) { [weak t] in t?.send(txt: now ? ctrlEnter : "\r") }
     }
 }

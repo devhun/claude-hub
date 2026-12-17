@@ -11,6 +11,12 @@ struct TabState: Codable {
     var remote: Bool?
     /// 프로필 (없으면 Default)
     var profileId: String?
+    /// 지휘 세션 (다시 열 때 지휘 도구를 붙인다)
+    var conductor: Bool?
+    /// 이 세션을 연 지휘 세션의 탭 id (연주 세션)
+    var parentId: String?
+    /// 지휘 세션이 붙인 이름
+    var name: String?
 }
 
 struct WorkspaceData: Codable {

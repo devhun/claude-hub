@@ -29,6 +29,31 @@ def hook(event, **extra):
     payload = dict(session_id=sid, hook_event_name=event, cwd=cwd, **extra)
     subprocess.run(cmd, shell=True, input=json.dumps(payload).encode())
 
+def trust_dialog():
+    """처음 여는 폴더의 신뢰 확인 창 흉내 (CLAUDE_HUB_FAKE_TRUST=1 일 때). 화살표·엔터로 고른다"""
+    import termios, tty
+    fd = sys.stdin.fileno(); old = termios.tcgetattr(fd); tty.setcbreak(fd)
+    opts = ["Yes, I trust this folder", "No, exit"]; cur = 0
+    def draw():
+        sys.stdout.write("\033[2J\033[H Accessing workspace:\n\n " + cwd + "\n\n Files here can run code and change settings without asking.\n\n")
+        for i, o in enumerate(opts):
+            sys.stdout.write((" ❯ " if i == cur else "   ") + f"{i + 1}. {o}\n")
+        sys.stdout.flush()
+    draw()
+    try:
+        while True:
+            c = os.read(fd, 8)
+            if c in (b"\x1b[A", b"\x1bOA"): cur = max(0, cur - 1); draw()
+            elif c in (b"\x1b[B", b"\x1bOB"): cur = min(1, cur + 1); draw()
+            elif c in (b"\r", b"\n"): break
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+    sys.stdout.write("\033[2J\033[H"); sys.stdout.flush()
+    if cur == 1: sys.exit(1)
+
+if os.environ.get("CLAUDE_HUB_FAKE_TRUST") == "1" and "--resume" not in args:
+    trust_dialog()
+
 R = "\033[0m"; B = "\033[1m"; DIM = "\033[2m"
 GRAY = "\033[38;5;245m"; ORANGE = "\033[38;2;215;119;87m"; GREEN = "\033[38;5;71m"
 RED_BG = "\033[48;2;61;1;0m"; GREEN_BG = "\033[48;2;2;40;0m"; BLUE = "\033[38;5;75m"

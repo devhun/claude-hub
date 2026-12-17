@@ -7,6 +7,10 @@ import Foundation
 if CommandLine.arguments.contains(Const.hookFlag) {
     HookEntry.run()
 }
+// - `ClaudeHub --claude-hub-mcp` : 지휘 세션용 MCP 서버 (stdio, 도구 호출은 앱 소켓으로 넘김)
+if CommandLine.arguments.contains(OrchestraMCP.flag) {
+    OrchestraMCP.run()
+}
 if CommandLine.arguments.count >= 2, CommandLine.arguments[1] == Const.statusLineFlag {
     StatusLineEntry.run()
 }

@@ -34,6 +34,18 @@ enum Control {
         switch info["cmd"] {
         case "snapshot":
             report("snapshot " + snapshot(name: info["name"] ?? "shot").joined(separator: " "))
+        case "conductor":
+            // 오케스트레이션 시험: 탭을 지휘 세션으로 켜고 토큰을 남긴다 (시험 인스턴스 전용)
+            guard let t = model.tabs.first(where: { $0.id == info["id"] }) else { report("no tab"); return }
+            model.setConductor(t, info["on"] != "0")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { report("conductor \(t.conductor) \(t.conductorToken ?? "-")") }
+        case "attach":
+            // 우클릭 "지휘 세션 아래로 넣기" 와 같은 동작 (id 를 parent 아래로)
+            guard let t = model.tabs.first(where: { $0.id == info["id"] }),
+                  let p = model.tabs.first(where: { $0.id == info["parent"] }) else { report("no tab"); return }
+            let block = model.attachBlock(t, to: p)
+            model.attach(t, to: p)
+            report("attach \(block ?? "ok") \(t.parentId ?? "-")")
         case "move-profile":
             // 끌어서 놓기와 같은 순서 변경 (id 를 to 자리로)
             model.moveProfile(info["id"] ?? "", to: info["to"] ?? "")

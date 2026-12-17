@@ -167,9 +167,9 @@ private struct Sidebar: View {
     @ViewBuilder private var flat: some View {
         Section("세션") {
             // 끌어서 순서를 바꾼다 (저장되어 다음 실행에도 유지)
-            ForEach(model.visibleTabs) { tabRow($0) }
+            ForEach(model.sidebarTabs(profileId: model.profileFilter)) { tabRow($0) }
                 .onMove { from, to in
-                    var ids = model.visibleTabs.map(\.id)
+                    var ids = model.sidebarTabs(profileId: model.profileFilter).map(\.id)
                     ids.move(fromOffsets: from, toOffset: to)
                     model.reorderTabs(ids)
                 }
@@ -235,7 +235,8 @@ private struct Sidebar: View {
     private var treeNodes: [Node] {
         var nodes: [Node] = []
         for p in model.profiles {
-            let tabs = model.tabs.filter { $0.profileId == p.id }
+            // 연주 세션은 프로필이 달라도 지휘 세션의 프로필 아래에 붙는다
+            let tabs = model.ordered(model.tabs.filter { model.sidebarProfile($0) == p.id })
             let ext = model.external.filter { $0.profileId == p.id }
             let recent = model.pastSessions(all: false, profileId: p.id).count
             let all = model.pastSessions(all: true, profileId: p.id).count
@@ -343,10 +344,39 @@ private struct Sidebar: View {
     // MARK: 행
 
     private func tabRow(_ tab: SessionTab) -> some View {
-        SessionRow(tab: tab)
+        // 연주 세션: 지휘 세션이 같은 목록에 있으면 그 아래 들여 쓰고, 없으면(다른 프로필) 지휘 세션 이름을 붙인다
+        let parent = tab.parentId.flatMap { id in model.tabs.first { $0.id == id } }
+        // 전체 보기에서는 늘 지휘 세션 아래, 프로필로 걸러 보면 지휘 세션도 보일 때만 아래
+        let nested = parent.map { p in model.profileFilter == nil || p.profileId == model.profileFilter } ?? false
+        // 지휘 세션과 프로필이 다르면 프로필 이름 칩으로 구분한다
+        let chip = parent.flatMap { p in p.profileId != tab.profileId ? model.profile(tab.profileId).name : nil }
+        return SessionRow(tab: tab, parentName: nested ? nil : parent?.displayName, profileChip: chip)
+            .padding(.leading, nested ? 16 : 0)
             .tag(tab.id)
             .contextMenu {
                 if !tab.running { Button("다시 열기") { model.reopen(tab) } }
+                if tab.parentId != nil {
+                    ManualToggle(tab: tab)
+                } else if tab.conductor {
+                    // 연주 세션이 남아 있으면 끌 수 없다 (먼저 닫아야 한다)
+                    let kids = model.children(of: tab).count
+                    Button(kids > 0 ? "지휘 끄기 (연주 세션 \(kids)개를 먼저 닫으세요)" : "지휘 끄기 (다시 열기)") { model.setConductor(tab, false) }
+                        .disabled(kids > 0)
+                } else {
+                    Button("지휘 세션으로 다시 열기") { model.setConductor(tab, true) }
+                    // 일반 세션을 지휘 세션의 연주 세션으로 넣는다 (지휘 세션이 여럿이면 골라서)
+                    let conductors = model.tabs.filter { $0.conductor && $0.id != tab.id }
+                    if !conductors.isEmpty {
+                        Menu("지휘 세션 아래로 넣기") {
+                            ForEach(conductors, id: \.id) { c in
+                                let block = model.attachBlock(tab, to: c)
+                                let prof = c.profileId != tab.profileId ? " · \(model.profile(c.profileId).name)" : ""
+                                Button(c.displayName + prof + (block.map { " (\($0))" } ?? "")) { model.attach(tab, to: c) }
+                                    .disabled(block != nil)
+                            }
+                        }
+                    }
+                }
                 Button("Finder 에서 폴더 열기") { openInFinder(tab.cwd) }
                 Button("세션 ID 복사") { copy(tab.sessionId) }
                 Divider()
@@ -543,14 +573,43 @@ private struct UsageView: View {
     }
 }
 
+/// 우클릭 메뉴의 직접 조작 토글. 사이드바는 탭 값 변화를 지켜보지 않아 따로 지켜본다
+private struct ManualToggle: View {
+    @ObservedObject var tab: SessionTab
+    var body: some View {
+        Button(tab.manual ? "읽기 전용으로 되돌리기" : "직접 조작") { tab.manual.toggle() }
+    }
+}
+
 private struct SessionRow: View {
     @ObservedObject var tab: SessionTab
+    /// 연주 세션인데 지휘 세션이 목록에서 떨어져 있으면 그 이름
+    var parentName: String?
+    /// 지휘 세션과 프로필이 다른 연주 세션: 프로필 이름
+    var profileChip: String?
 
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
             Circle().fill(color).frame(width: 8, height: 8).padding(.top, 5)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 4) {
+                    if tab.parentId != nil {
+                        Image(systemName: tab.locked ? "lock.fill" : "arrow.turn.down.right")
+                            .font(.caption2).foregroundStyle(.secondary)
+                            .hint(tab.locked ? "지휘 세션이 조종 중이라 읽기 전용이에요" : "지휘 세션이 연 연주 세션")
+                    }
+                    if tab.conductor {
+                        Text("지휘").font(.caption2.bold()).foregroundStyle(.white)
+                            .padding(.horizontal, 5).padding(.vertical, 1)
+                            .background(SwiftUI.Color.orange, in: Capsule())
+                            .hint("지휘 세션: 연주 세션을 열어 일을 맡길 수 있어요")
+                    }
+                    if let name = profileChip {
+                        Text(name).font(.caption2.bold()).foregroundStyle(.secondary)
+                            .padding(.horizontal, 5).padding(.vertical, 1)
+                            .overlay(Capsule().strokeBorder(SwiftUI.Color.secondary.opacity(0.6)))
+                            .hint("‘\(name)’ 프로필로 연 연주 세션")
+                    }
                     Text(tab.displayName).lineLimit(1)
                     if tab.remote {
                         Image(systemName: "antenna.radiowaves.left.and.right")
@@ -565,6 +624,9 @@ private struct SessionRow: View {
                     }
                 }
                 Text(shortPath(tab.cwd)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                if let parentName {
+                    Text("↳ 지휘: " + parentName).font(.caption).foregroundStyle(.orange).lineLimit(1)
+                }
                 if tab.running, tab.activity == .waiting {
                     Text(tab.waitingMessage ?? "입력 필요").font(.caption).foregroundStyle(.orange).lineLimit(1)
                 }
@@ -727,6 +789,7 @@ private struct SessionDetail: View {
         VStack(spacing: 0) {
             SessionPaneTabs(tab: tab)
             Divider()
+            if tab.parentId != nil { ChildBanner(tab: tab) }
             ZStack {
                 // 다른 탭을 보는 동안에도 터미널은 그대로 살아 있게 가리기만 한다
                 TerminalHost(terminal: tab.terminal)
@@ -739,6 +802,10 @@ private struct SessionDetail: View {
                         if !tab.running {
                             EndedBanner(tab: tab)
                         }
+                    }
+                    // 지휘 세션이 부리는 연주 세션: 클릭·키 입력을 막고 스크롤만 넘긴다
+                    .overlay {
+                        if tab.locked { InputBlocker(terminal: tab.terminal) }
                     }
                     // 서브에이전트 패널은 터미널 위에 띄워 터미널 크기를 바꾸지 않는다
                     .overlay(alignment: .topTrailing) {
@@ -826,7 +893,7 @@ private struct SessionPaneTabs: View {
         DispatchQueue.main.async {
             // 터미널로 돌아오면 입력 포커스도 터미널로, 다른 탭을 보면 터미널이 키 입력을 가져가지 않게
             if pane != .terminal { if t.window?.firstResponder === t { t.window?.makeFirstResponder(nil) } }
-            else { t.window?.makeFirstResponder(t) }
+            else if !tab.locked { t.window?.makeFirstResponder(t) }
         }
     }
 }
@@ -1049,6 +1116,7 @@ struct NewSessionMenu: View {
     var body: some View {
         Menu {
             Button("폴더 선택…") { model.chooseFolderAndCreate() }
+            Button("지휘 세션으로 열기…") { model.chooseFolderAndCreateConductor() }
             if !model.recentDirs.isEmpty {
                 Divider()
                 Section("최근 폴더") {
@@ -1252,6 +1320,11 @@ struct SettingsView: View {
                     SettingSwitch("Remote Control 켜고 시작", isOn: $model.remoteForNew)
                 }
             }
+            Section("지휘 세션") {
+                SettingRow("연주 세션 수", "지휘 세션 하나가 동시에 열 수 있는 연주 세션 수예요. 새 세션 메뉴의 '지휘 세션으로 열기' 로 지휘 세션을 만들어요.") {
+                    OrchestraLimit()
+                }
+            }
             Section("사용량") {
                 SettingRow("5시간·1주일 표시", "사이드바의 프로필별 사용량 막대를 어느 쪽으로 보여 줄지 정해요.") {
                     Picker("5시간·1주일 표시", selection: $model.usageShowsRemaining) {
@@ -1309,5 +1382,82 @@ struct SettingsView: View {
         .background(ClearInitialFocus())
         .frame(width: 520)
         .padding(.vertical, 8)
+    }
+}
+
+// MARK: - 오케스트레이션 화면
+
+/// 연주 세션 터미널 위 띠: 누가 조종 중인지, 직접 조작 전환
+private struct ChildBanner: View {
+    @EnvironmentObject var model: AppModel
+    @ObservedObject var tab: SessionTab
+
+    var body: some View {
+        let parent = model.tabs.first { $0.id == tab.parentId }
+        HStack(spacing: 8) {
+            Image(systemName: tab.locked ? "lock.fill" : "hand.raised")
+            if tab.manual {
+                Text("직접 조작 중이에요. 지휘 세션 ‘\(parent?.displayName ?? "")’ 의 지시와 겹치지 않게 조심하세요.")
+            } else if tab.activity == .waiting, tab.running {
+                Text("\(tab.trustPrompt ? "폴더 신뢰 확인" : tab.waitingMessage ?? "확인 요청") · 지휘 세션 ‘\(parent?.displayName ?? "")’ 에서 답을 기다리는 중이에요.")
+            } else {
+                Text("지휘 세션 ‘\(parent?.displayName ?? "")’ 이 조종 중이라 읽기 전용이에요.")
+            }
+            if !tab.taskQueue.isEmpty { Text("· 대기 지시 \(tab.taskQueue.count)개").foregroundStyle(.secondary) }
+            Spacer()
+            if let parent {
+                Button("지휘 세션 보기") { model.selectedId = parent.id }.buttonStyle(.borderless)
+            }
+            Button(tab.manual ? "읽기 전용으로" : "직접 조작") {
+                tab.manual.toggle()
+                let t = tab.terminal
+                DispatchQueue.main.async { if tab.manual { t.window?.makeFirstResponder(t) } }
+            }
+            .controlSize(.small)
+        }
+        .font(.callout)
+        .padding(.horizontal, 12).padding(.vertical, 6)
+        .background(SwiftUI.Color.orange.opacity(tab.locked ? 0.15 : 0.08))
+    }
+}
+
+/// 읽기 전용 터미널 위에 얹는 투명 층: 클릭·끌기를 막고 스크롤만 터미널에 넘긴다.
+/// SwiftTerm 의 키 입력·포커스 함수는 밖에서 바꿀 수 없어 이렇게 막는다
+private struct InputBlocker: NSViewRepresentable {
+    let terminal: NSView
+
+    func makeNSView(context: Context) -> BlockerView {
+        let v = BlockerView()
+        v.terminal = terminal
+        // 이미 터미널에 포커스가 있으면 뺏는다
+        DispatchQueue.main.async { if terminal.window?.firstResponder === terminal { terminal.window?.makeFirstResponder(nil) } }
+        return v
+    }
+
+    func updateNSView(_ v: BlockerView, context: Context) { v.terminal = terminal }
+
+    final class BlockerView: NSView {
+        weak var terminal: NSView?
+        override func hitTest(_ point: NSPoint) -> NSView? { frame.contains(point) ? self : nil }
+        override func mouseDown(with event: NSEvent) {}
+        override func rightMouseDown(with event: NSEvent) {}
+        override func otherMouseDown(with event: NSEvent) {}
+        override func mouseDragged(with event: NSEvent) {}
+        override func scrollWheel(with event: NSEvent) { terminal?.scrollWheel(with: event) }
+        override var acceptsFirstResponder: Bool { false }
+    }
+}
+
+/// 설정: 지휘 세션 하나의 연주 세션 수
+private struct OrchestraLimit: View {
+    @AppStorage("orchestraMaxChildren") private var value = 8
+
+    var body: some View {
+        // 라벨을 숨기고 숫자만 옆에 둔다 (Stepper 라벨이 줄 폭을 다 차지해 설명이 세로로 쌓이지 않게)
+        HStack(spacing: 6) {
+            Text("\(value)개").monospacedDigit()
+            Stepper("연주 세션 수", value: $value, in: 1...16).labelsHidden()
+        }
+        .fixedSize()
     }
 }
