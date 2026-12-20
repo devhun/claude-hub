@@ -1068,7 +1068,7 @@ struct TerminalHost: NSViewRepresentable {
         terminal.frame = container.bounds
         terminal.autoresizingMask = [.width, .height]
         container.addSubview(terminal)
-        DispatchQueue.main.async { terminal.window?.makeFirstResponder(terminal) }
+        DispatchQueue.main.async { FileDiag.log("terminal focus"); terminal.window?.makeFirstResponder(terminal) }
     }
 }
 

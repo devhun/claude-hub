@@ -10,8 +10,8 @@ struct SessionFilePane: View {
     var body: some View {
         RatioSplit(fraction: 0.24, minLeft: 200, minRight: 420) { tree } right: { viewer }
             .background(FilePaneInput(files: files))
-            .onAppear { files.appear() }
-            .onDisappear { files.disappear() }
+            .onAppear { FileDiag.start(); FileDiag.log("pane appear \((files.root as NSString).lastPathComponent) sel=\((files.selected as NSString?)?.lastPathComponent ?? "-")"); files.appear() }
+            .onDisappear { FileDiag.log("pane disappear \((files.root as NSString).lastPathComponent)"); files.disappear() }
     }
 
     // MARK: 트리
@@ -71,7 +71,7 @@ struct SessionFilePane: View {
         .padding(.leading, CGFloat(level) * 14 + 4).padding(.trailing, 6).padding(.vertical, 3)
         .background(n.path == files.focused ? SwiftUI.Color.accentColor.opacity(0.25) : .clear, in: RoundedRectangle(cornerRadius: 5))
         .contentShape(Rectangle())
-        .onTapGesture { files.focused = n.path; if n.isDirectory { files.toggle(n.path) } else { files.select(n.path) } }
+        .onTapGesture { FileDiag.log("tap row \(n.name)"); files.focused = n.path; if n.isDirectory { files.toggle(n.path) } else { files.select(n.path) } }
         .simultaneousGesture(TapGesture(count: 2).onEnded { if !n.isDirectory { files.select(n.path, pin: true) } })
         // 오른쪽 클릭하면 그 줄을 먼저 선택해 메뉴가 어느 항목의 것인지 보이게 한다 (FilePaneInput 이 이 표시로 줄을 찾는다)
         .background(RowMarker(path: n.path))
@@ -212,7 +212,7 @@ private struct FileTabBar: View {
         .overlay(alignment: .top) { if active { SwiftUI.Color.accentColor.frame(height: 2) } }
         .overlay(alignment: .trailing) { Divider() }
         .contentShape(Rectangle())
-        .onTapGesture { files.select(t.path) }
+        .onTapGesture { FileDiag.log("tap tab \((t.path as NSString).lastPathComponent)"); files.select(t.path) }
         .simultaneousGesture(TapGesture(count: 2).onEnded { files.pin(t.path) })
         .onHover { inside in
             if inside { hover = t.path; files.hovered = t.path } else if hover == t.path { hover = nil; files.hovered = nil }
@@ -411,6 +411,7 @@ private struct FilePaneInput: NSViewRepresentable {
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             stop()
+            FileDiag.log("catcher \(window == nil ? "off" : "on") \(files.map { ($0.root as NSString).lastPathComponent } ?? "-")")
             guard window != nil else { return }
             monitor = NSEvent.addLocalMonitorForEvents(matching: [.rightMouseDown, .leftMouseDown, .otherMouseDown, .otherMouseUp, .swipe, .keyDown]) { [weak self] e in
                 guard let self, let w = self.window, e.window === w, w.attachedSheet == nil, let files = self.files else { return e }

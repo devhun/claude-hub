@@ -174,6 +174,7 @@ final class FileBrowser: ObservableObject {
     // MARK: 파일
 
     func select(_ path: String, pin: Bool = false) {
+        FileDiag.log("select \((path as NSString).lastPathComponent) in \((root as NSString).lastPathComponent)")
         defer { if pin { self.pin(path) } }
         focused = path
         guard path != selected else { return }

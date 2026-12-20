@@ -200,6 +200,29 @@ enum Control {
                     self.report("find findable=\(t.files.findable) open=\(f.open) \(f.index)/\(f.total)")
                 }
             }
+        case "click":
+            // 창의 x,y(왼쪽 위 기준 포인트)를 실제 마우스로 누른 것처럼 클릭한다 (이벤트 대기열을 거쳐 다른 화면이 가로채는지도 본다)
+            if let w = NSApp.windows.first(where: { $0.isVisible && $0.frame.width > 600 }),
+               let x = info["x"].flatMap(Double.init), let y = info["y"].flatMap(Double.init) {
+                let at = NSPoint(x: x, y: (w.contentView?.frame.height ?? w.frame.height) - y)
+                let hit = w.contentView?.hitTest(at)
+                // front=1: 앱을 앞으로 가져와 실제 클릭처럼 처리되게 한다 (뒤에 있으면 SwiftUI 가 탭으로 받지 않음)
+                if info["front"] == "1" { NSApp.activate(ignoringOtherApps: true); w.makeKeyAndOrderFront(nil) }
+                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                    if let e = NSEvent.mouseEvent(with: type, location: at, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                  windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) {
+                        if info["direct"] == "1" { w.sendEvent(e) } else { NSApp.postEvent(e, atStart: false) }
+                    }
+                }
+                var chain: [String] = []
+                var v = hit
+                while let x = v, chain.count < 8 {
+                    let f = x.convert(x.bounds, to: nil)
+                    chain.append("\(String(describing: type(of: x)).prefix(40))@\(Int(f.minX)),\(Int(f.minY)) \(Int(f.width))x\(Int(f.height))")
+                    v = x.superview
+                }
+                report("click win=\(Int(w.frame.width))x\(Int(w.frame.height)) at=\(Int(at.x)),\(Int(at.y)) hit=" + chain.joined(separator: " < "))
+            }
         case "input":
             // 창에 입력을 보낸다 (button=3|4 마우스 엄지 버튼, key=자판 번호 를 ⌘ 와 함께, mod=control|shift)
             if let w = NSApp.windows.first(where: { $0.isVisible && $0.frame.width > 600 }) {
