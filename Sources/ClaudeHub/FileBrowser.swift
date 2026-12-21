@@ -271,7 +271,7 @@ final class FileBrowser: ObservableObject {
     func openLink(_ path: String, anchor: String) {
         var dir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: path, isDirectory: &dir) else {
-            flash("링크한 파일이 없어요: " + relativeToRoot(path))
+            flash("링크한 파일이 없어요: " + relative(path))
             return
         }
         if dir.boolValue {
@@ -286,7 +286,7 @@ final class FileBrowser: ObservableObject {
 
     func takeAnchor(for path: String) -> String? { anchors.removeValue(forKey: path) }
 
-    private func relativeToRoot(_ path: String) -> String {
+    func relative(_ path: String) -> String {
         path.hasPrefix(root + "/") ? String(path.dropFirst(root.count + 1)) : path
     }
 

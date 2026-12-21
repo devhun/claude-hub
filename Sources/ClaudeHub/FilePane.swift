@@ -3,20 +3,24 @@ import PDFKit
 import UniformTypeIdentifiers
 
 /// 세션 화면의 파일 탭. 왼쪽: 세션을 연 폴더의 파일 트리, 오른쪽: 고른 파일의 내용 (코드는 고쳐서 ⌘S 로 저장)
+/// 두 쪽이 각자 files 를 지켜본다. 여기서 한꺼번에 지켜보면, 세션을 오간 뒤 이 화면이 갱신을 놓쳤을 때
+/// 파일을 골라도 트리의 선택과 내용이 앞의 파일에 멈춰 있었다
 struct SessionFilePane: View {
-    @ObservedObject private var editor = CodeViewer.shared
-    @ObservedObject var files: FileBrowser
+    let files: FileBrowser
 
     var body: some View {
-        RatioSplit(fraction: 0.24, minLeft: 200, minRight: 420) { tree } right: { viewer }
+        RatioSplit(fraction: 0.24, minLeft: 200, minRight: 420) { FileTree(files: files) } right: { FileViewer(files: files) }
             .background(FilePaneInput(files: files))
             .onAppear { files.appear() }
             .onDisappear { files.disappear() }
     }
+}
 
-    // MARK: 트리
+/// 파일 탭 왼쪽: 폴더 트리
+private struct FileTree: View {
+    @ObservedObject var files: FileBrowser
 
-    private var tree: some View {
+    var body: some View {
         VStack(spacing: 0) {
             HStack {
                 Text((files.root as NSString).lastPathComponent).font(.headline).lineLimit(1).help(files.root)
@@ -96,13 +100,17 @@ struct SessionFilePane: View {
         .accessibilityAddTraits(.isButton)
     }
 
-    private func relative(_ path: String) -> String {
-        path.hasPrefix(files.root + "/") ? String(path.dropFirst(files.root.count + 1)) : path
-    }
+    private func relative(_ path: String) -> String { files.relative(path) }
+}
 
-    // MARK: 내용
+/// 파일 탭 오른쪽: 열린 파일 탭과 고른 파일의 내용
+private struct FileViewer: View {
+    @ObservedObject var files: FileBrowser
+    @ObservedObject private var editor = CodeViewer.shared
 
-    private var viewer: some View {
+    private func relative(_ path: String) -> String { files.relative(path) }
+
+    var body: some View {
         VStack(spacing: 0) {
             if !files.tabs.isEmpty { FileTabBar(files: files, relative: relative); Divider() }
             current
@@ -165,10 +173,12 @@ struct SessionFilePane: View {
         }
     }
 
-    private func center(_ s: String) -> some View {
-        Text(s).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
-            .padding().frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
+}
+
+/// 자리를 채우는 안내 글
+private func center(_ s: String) -> some View {
+    Text(s).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+        .padding().frame(maxWidth: .infinity, maxHeight: .infinity)
 }
 
 /// 열린 파일 탭. 한 번 누른 파일은 기울임꼴(미리보기), 두 번 누르면 고정된다

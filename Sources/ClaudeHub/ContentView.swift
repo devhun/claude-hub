@@ -122,8 +122,14 @@ private struct Sidebar: View {
     /// 전체 보기이고 프로필이 2개 이상이면 프로필별 트리로 보여 준다
     private var tree: Bool { model.profileFilter == nil && model.profiles.count > 1 }
 
+    /// 목록은 화면을 그리는 도중에 선택을 바꾼다. 그대로 model 에 넣으면 앱의 모든 화면이 그리는 도중에 바뀌어
+    /// 새로 뜨는 세션 화면이 갱신을 놓칠 수 있으므로 다 그린 뒤에 반영한다
+    private var selection: Binding<String?> {
+        Binding(get: { model.selectedId }, set: { id in DispatchQueue.main.async { model.selectedId = id } })
+    }
+
     var body: some View {
-        List(selection: $model.selectedId) {
+        List(selection: selection) {
             if tree {
                 let nodes = treeNodes
                 ForEach(nodes) { node in
