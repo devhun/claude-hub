@@ -183,7 +183,7 @@ Claude 가 고친 파일을 터미널 밖에서 바로 열어 본다. 코드는 
 사이드바의 "최근 세션"·"전체 세션"을 누르면 열려 있지 않은 지난 대화를 보여 준다. 고르면 대화 내용을 미리 보고, "이어서 열기"로 그 대화를 이어서 연다. 목록 위 검색창에서 대화 내용으로 찾고, ✨ 를 켜면 문장으로 물어 Claude 가 고르게 할 수도 있다.
 
 <p align="center">
-  <img src="docs/images/history.png" width="820" alt="전체 세션 화면: 왼쪽에 폴더 트리로 묶은 지난 대화 목록, 오른쪽에 터미널처럼 보이는 대화 내용과 이어서 열기 버튼">
+  <img src="docs/images/history.png" width="820" alt="전체 세션 화면: 왼쪽에 대화 내용으로 검색한 지난 대화 목록, 오른쪽에 터미널처럼 보이는 대화 내용과 이어서 열기 버튼">
 </p>
 
 ### 프로필
@@ -315,6 +315,7 @@ UNIVERSAL=1 VERSION=1.2.3 ./build.sh   # 릴리즈와 같은 유니버설 빌드
 ./Scripts/make-icon.sh   # 아이콘 다시 만들기 (Scripts/make-icon.swift → Resources/AppIcon.icns)
 ./Scripts/make-dmg.sh "build/Claude Hub.app" build/ClaudeHub.dmg   # 배경·아이콘 배치를 넣은 DMG 만들기 (Finder 사용)
 ./Scripts/demo/screenshots.sh   # README 스크린샷 다시 찍기 → docs/images
+./Scripts/hang-report.sh   # 앱이 멈췄을 때 끄기 전에 실행: 무엇을 기다리는지 바탕화면에 기록
 ```
 
 README 스크린샷은 시연 인스턴스에서 찍는다. `Scripts/demo/setup.sh` 가 임시 홈에 데모 프로젝트·프로필·세션을 만들고, claude 대신 예시 대화를 그리는 `Scripts/demo/fake-claude.py` 로 앱을 띄운다. 실제 계정·대화·경로는 쓰지 않는다. 셸 패널은 시연 폴더의 zsh 설정(`ZDOTDIR`)만 읽어 실제 셸 설정·기록을 쓰지 않는다. 원격 접속 화면은 가짜 tailscale(`Scripts/demo/fake-tailscale.sh`)과 화면 없는 Chrome 으로 찍으므로 Chrome 과 Node 22 이상이 필요하다.

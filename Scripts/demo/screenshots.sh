@@ -37,7 +37,7 @@ c cmd=shell id=T1 do=type text='git log --oneline --graph -8\n'; sleep 1.5
 c cmd=resize w=1430 h=880; sleep 0.5; c cmd=resize w=1440 h=880; sleep 1.5
 shot shell 0 shell.png
 c cmd=pane id=T1 pane=terminal; sleep 0.5
-c cmd=select id=history:all:default; sleep 2; shot history 0 history.png
+c cmd=select id=history:all:default; sleep 2; c cmd=history-search q=주문; sleep 2; shot history 0 history.png
 c cmd=select id=T1; sleep 1
 c cmd=git dir="$P/shop-web" tab=log; sleep 2.5
 c cmd=resize title=shop-web w=1440 h=880; sleep 1.5; shot gitlog last git-log.png
