@@ -179,6 +179,8 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
     @Published private(set) var past: [PastSession] = []
     /// 지난 대화 기록을 처음 다 읽었는지 (그 전에는 사이드바 개수 자리에 스피너)
     @Published private(set) var pastLoaded = false
+    /// 최근·전체 세션 화면의 검색어 (두 화면을 오가도 남는다)
+    @Published var historyQuery = ""
     /// 기록을 읽는 중이면 겹쳐 읽지 않고, 끝난 뒤 한 번 더 읽는다
     private var pastScanning = false
     private var pastScanAgain = false

@@ -57,6 +57,10 @@ enum Control {
             // 일부 탭의 새 순서 (ids=a,b,c)
             model.reorderTabs((info["ids"] ?? "").split(separator: ",").map(String.init))
             report("tabs " + model.tabs.map(\.id).joined(separator: ","))
+        case "history-search":
+            // 최근·전체 세션 화면 검색어 (q=, 비우면 검색 끝)
+            model.historyQuery = info["q"] ?? ""
+            report("history-search \(model.historyQuery)")
         case "select":
             model.selectedId = info["id"].flatMap { $0.isEmpty ? nil : $0 }
             report("select \(model.selectedId ?? "nil")")

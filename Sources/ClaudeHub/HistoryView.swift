@@ -6,6 +6,15 @@ struct HistoryView: View {
     let all: Bool
     let profileId: String
     @State private var selected: String?
+    /// 검색어와 결과 (세션 ID → 대화에서 나온 횟수). 검색어가 없으면 nil
+    @State private var hits: [String: Int]?
+    @State private var searching = false
+    /// 도구 입력·결과까지 찾기 (기본은 요청·답변 본문만)
+    @AppStorage("historySearchTools") private var searchTools = false
+    @FocusState private var queryFocused: Bool
+    /// 검색창에서 엔터를 누른 횟수 (바뀌면 기다리지 않고 바로 찾는다)
+    @State private var submits = 0
+    @State private var searchedSubmits = 0
 
     private var sessions: [PastSession] { model.pastSessions(all: all, profileId: profileId) }
 
@@ -18,8 +27,15 @@ struct HistoryView: View {
         nonmutating set { collapsedRaw = newValue.sorted().joined(separator: "\n") }
     }
 
+    private var query: String { model.historyQuery }
+
+    private var searchKey: String {
+        "\(query)|\(submits)|\(searchTools)|\(sessions.count)|\(sessions.first?.modified.timeIntervalSince1970 ?? 0)"
+    }
+
     var body: some View {
-        let list = sessions
+        let every = sessions
+        let list = hits.map { h in every.filter { h[$0.sessionId] != nil } } ?? every
         RatioSplit(fraction: 0.3, minLeft: 240, minRight: 480) {
             VStack(spacing: 0) {
                 HStack {
@@ -43,10 +59,12 @@ struct HistoryView: View {
                     }
                 }
                 .padding(.horizontal, 12).padding(.vertical, 8)
+                searchField
                 Divider()
                 List(selection: $selected) {
                     if all {
-                        ForEach(HistoryTree.rows(list, recent: sortRecent, collapsed: collapsed)) { r in
+                        // 찾는 중에는 접은 폴더도 펼쳐 찾은 세션이 다 보이게
+                        ForEach(HistoryTree.rows(list, recent: sortRecent, collapsed: hits == nil ? collapsed : [])) { r in
                             switch r.kind {
                             case .folder(let node): folderRow(node, depth: r.depth)
                             case .session(let p): row(p, showPath: false).padding(.leading, CGFloat(r.depth) * 14)
@@ -60,9 +78,11 @@ struct HistoryView: View {
             }
         } right: {
             if let id = selected, let p = list.first(where: { $0.sessionId == id }) {
-                ConversationPane(past: p).id(p.sessionId)
+                ConversationPane(past: p, enterOpens: !queryFocused).id(p.sessionId)
             } else {
-                Text(!model.pastLoaded ? "지난 세션을 읽는 중…" : list.isEmpty ? "지난 세션이 없어요" : "왼쪽에서 세션을 고르세요")
+                Text(!model.pastLoaded ? "지난 세션을 읽는 중…"
+                     : hits != nil && list.isEmpty ? (searching ? "찾는 중…" : "찾은 세션이 없어요")
+                     : list.isEmpty ? "지난 세션이 없어요" : "왼쪽에서 세션을 고르세요")
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -70,6 +90,66 @@ struct HistoryView: View {
         .onAppear { if selected == nil { selected = list.first?.sessionId } }
         // 기록을 다 읽기 전에 들어왔으면 읽은 뒤 첫 세션을 고른다
         .onChange(of: model.pastLoaded) { _ in if selected == nil { selected = sessions.first?.sessionId } }
+        // 입력을 잠깐 멈추면 찾는다. 검색어가 바뀌면 앞의 검색은 멈춘다
+        .task(id: searchKey) { await search() }
+        // 고른 세션이 결과에 없으면 첫 결과를 고른다
+        .onChange(of: hits) { h in
+            guard let h, selected.map({ h[$0] == nil }) ?? true else { return }
+            let list = sessions.filter { h[$0.sessionId] != nil }
+            selected = (all ? HistoryTree.rows(list, recent: sortRecent, collapsed: []).compactMap {
+                if case .session(let p) = $0.kind { return p.sessionId } else { return nil }
+            }.first : list.first?.sessionId)
+        }
+    }
+
+    /// 목록 위 검색창: 세션 대화 내용·제목·폴더에서 찾는다
+    private var searchField: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            TextField("대화 내용 검색", text: $model.historyQuery)
+                .textFieldStyle(.plain)
+                .focused($queryFocused)
+                .onSubmit { submits += 1 }
+                .onExitCommand { model.historyQuery = "" }
+            if searching {
+                ProgressView().controlSize(.small)
+            } else if let h = hits {
+                Text("\(h.count)개").font(.caption).foregroundStyle(.secondary)
+            }
+            if !query.isEmpty {
+                Button { model.historyQuery = "" } label: { Image(systemName: "xmark.circle.fill") }
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(.secondary)
+                    .hint("검색 지우기")
+            }
+            Toggle(isOn: $searchTools) { Image(systemName: "wrench.and.screwdriver") }
+                .toggleStyle(.button)
+                .controlSize(.small)
+                .hint(searchTools ? "도구 입력·결과까지 찾는 중 (누르면 요청·답변만)" : "요청·답변만 찾는 중 (누르면 도구 입력·결과까지)")
+        }
+        .padding(.horizontal, 10).padding(.vertical, 6)
+        .background(SwiftUI.Color(nsColor: .textBackgroundColor).opacity(0.6), in: RoundedRectangle(cornerRadius: 6))
+        .padding(.horizontal, 10).padding(.bottom, 8)
+    }
+
+    private func search() async {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        guard !q.isEmpty else { hits = nil; searching = false; return }
+        if submits == searchedSubmits { try? await Task.sleep(nanoseconds: 300_000_000) }
+        guard !Task.isCancelled else { return }
+        searchedSubmits = submits
+        searching = true
+        let list = sessions
+        let tools = searchTools
+        let cancel = HistorySearch.Cancel()
+        let result = await withTaskCancellationHandler {
+            await Task.detached(priority: .userInitiated) {
+                HistorySearch.run(q, in: list, tools: tools, cancel: cancel)
+            }.value
+        } onCancel: { cancel.cancel() }
+        guard !Task.isCancelled, let result else { return }
+        hits = result
+        searching = false
     }
 
     /// 폴더 줄: 누르면 접고 편다. 세션이 바로 들어 있는 폴더(프로젝트)는 굵게
@@ -117,6 +197,14 @@ struct HistoryView: View {
                 }
             }
             Spacer(minLength: 0)
+            if let n = hits?[p.sessionId], n > 0 {
+                Text("\(n)")
+                    .font(.caption2.monospacedDigit())
+                    .padding(.horizontal, 5).padding(.vertical, 1)
+                    .background(SwiftUI.Color.accentColor.opacity(0.25), in: Capsule())
+                    .padding(.top, 1)
+                    .hint("대화에서 \(n)번 나옴")
+            }
             if let n = model.artifactCounts[p.file.path] {
                 Image(systemName: "doc.richtext")
                     .font(.caption)
@@ -141,6 +229,8 @@ struct HistoryView: View {
 private struct ConversationPane: View {
     @EnvironmentObject var model: AppModel
     let past: PastSession
+    /// 엔터로 이어서 열기. 검색창에 커서가 있으면 끈다 (엔터는 검색만)
+    let enterOpens: Bool
     @State private var result: Conversation.Result?
     /// 이 세션이 올린 아티팩트 (기록 파일 전체에서 찾는다)
     @State private var artifacts: [Artifacts.Item] = []
@@ -174,7 +264,7 @@ private struct ConversationPane: View {
                 if !artifacts.isEmpty { ArtifactMenu(artifacts: artifacts) }
                 Button("Finder") { openInFinder(past.cwd) }
                 Button("이어서 열기") { model.resume(past) }
-                    .keyboardShortcut(.defaultAction)
+                    .keyboardShortcut(enterOpens ? .defaultAction : nil)
                     .buttonStyle(.borderedProminent)
                     .hint("claude --resume 으로 이 대화를 이어서 열어요")
             }

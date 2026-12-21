@@ -143,7 +143,7 @@ enum Conversation {
     }
 
     /// 사용자 메시지. 슬래시 명령은 짧게, 명령 출력·시스템 안내는 뺀다
-    private static func userText(_ raw: String) -> (ConversationItem.Kind, String)? {
+    static func userText(_ raw: String) -> (ConversationItem.Kind, String)? {
         let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !s.isEmpty else { return nil }
         if s.hasPrefix("<command-name>") || s.contains("<command-name>") {
