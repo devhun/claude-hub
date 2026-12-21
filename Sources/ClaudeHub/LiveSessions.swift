@@ -35,7 +35,7 @@ enum LiveSessions {
             guard
                 let data = try? Data(contentsOf: url),
                 let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                let sid = o["sessionId"] as? String,
+                let sid = o["sessionId"] as? String, !ClaudeAsk.isRunning(sid),
                 let pid = (o["pid"] as? NSNumber)?.intValue
             else { continue }
             let startedAt = (o["startedAt"] as? NSNumber)?.doubleValue

@@ -12,6 +12,19 @@ if args[:2] == ["auth", "status"]:
                       "subscriptionType": "team" if work else "max"}))
     sys.exit(0)
 
+if "-p" in args:
+    # 지난 대화 자연어 검색 흉내: 검색어를 돌려주고, 후보에서는 쿠폰이 나온 것을 고른다
+    text = sys.stdin.read()
+    time.sleep(float(os.environ.get("CLAUDE_HUB_FAKE_DELAY", "1.5")))
+    if "후보:" in text:
+        blocks = text.split("후보:", 1)[1].strip().split("\n\n")
+        out = {"picks": [{"n": i + 1, "reason": "같은 쿠폰이 두 번 더해지던 문제를 고치고 테스트를 추가한 대화"}
+                         for i, b in enumerate(blocks) if "쿠폰" in b]}
+    else:
+        out = {"concepts": [["쿠폰", "테스트", "coupon"]], "days": None}
+    print(json.dumps({"type": "result", "is_error": False, "result": "", "structured_output": out}))
+    sys.exit(0)
+
 sid = None
 for flag in ("--session-id", "--resume"):
     if flag in args:

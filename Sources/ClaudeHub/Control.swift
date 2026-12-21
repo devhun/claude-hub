@@ -58,9 +58,11 @@ enum Control {
             model.reorderTabs((info["ids"] ?? "").split(separator: ",").map(String.init))
             report("tabs " + model.tabs.map(\.id).joined(separator: ","))
         case "history-search":
-            // 최근·전체 세션 화면 검색어 (q=, 비우면 검색 끝)
-            model.historyQuery = info["q"] ?? ""
-            report("history-search \(model.historyQuery)")
+            // 최근·전체 세션 화면 검색어 (q=, 비우면 검색 끝). ai=1|0 이면 자연어 검색 켜고 끄기
+            if let a = info["ai"] { UserDefaults.standard.set(a == "1", forKey: "historySearchAI") }
+            if let q = info["q"] { model.historyQuery = q }
+            let s = HistoryAI.shared.current
+            report("history-search \(model.historyQuery)" + (s.map { " \($0.phase) 고름=\($0.picks.count) 후보=\($0.candidates.count) \($0.error ?? "")" } ?? ""))
         case "select":
             model.selectedId = info["id"].flatMap { $0.isEmpty ? nil : $0 }
             report("select \(model.selectedId ?? "nil")")

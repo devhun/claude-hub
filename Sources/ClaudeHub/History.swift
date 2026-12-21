@@ -7,16 +7,18 @@ struct PastSession: Identifiable, Equatable {
     var profileId = Profile.defaultId
     let cwd: String
     let title: String?
+    /// 제목이 없을 때 대신 보여 줄 첫 요청 (같은 폴더의 세션이 모두 폴더 이름으로 보이지 않게)
+    var firstRequest: String? = nil
     let modified: Date
     /// 기록 파일 (대화 내용 읽기용)
     let file: URL
 
-    var displayName: String { title ?? (cwd as NSString).lastPathComponent }
+    var displayName: String { title ?? firstRequest ?? (cwd as NSString).lastPathComponent }
 }
 
 enum History {
     /// 파일별로 읽어 둔 cwd·제목 (경로 → 수정 시각·크기가 같으면 다시 읽지 않는다)
-    private struct Cached { let modified: Date; let size: Int; let cwd: String; let title: String? }
+    private struct Cached { let modified: Date; let size: Int; let cwd: String; let title: String?; let firstRequest: String? }
     private static var cache: [String: Cached] = [:]
     private static let lock = NSLock()
 
@@ -40,13 +42,14 @@ enum History {
                 lock.unlock()
                 if c == nil || c!.modified != date || c!.size != size {
                     guard let info = read(url) else { continue }
-                    c = Cached(modified: date, size: size, cwd: info.cwd, title: info.title)
+                    c = Cached(modified: date, size: size, cwd: info.cwd, title: info.title,
+                               firstRequest: info.title == nil ? HistorySearch.firstRequest(in: url) : nil)
                     lock.lock()
                     cache[url.path] = c
                     lock.unlock()
                 }
                 guard let c else { continue }
-                result.append(PastSession(sessionId: sid, cwd: c.cwd, title: c.title, modified: date, file: url))
+                result.append(PastSession(sessionId: sid, cwd: c.cwd, title: c.title, firstRequest: c.firstRequest, modified: date, file: url))
             }
         }
         return result.sorted { $0.modified > $1.modified }

@@ -177,6 +177,8 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
     @Published private(set) var external: [LiveSession] = []
     /// 지난 대화 기록 중 열려 있지 않은 것 (앱·다른 터미널에서 실행 중인 세션 제외, 새것부터)
     @Published private(set) var past: [PastSession] = []
+    /// 앱이나 다른 터미널에서 열려 있는 세션의 기록. 목록에는 없지만 검색에서는 함께 찾는다
+    @Published private(set) var openSessions: [PastSession] = []
     /// 지난 대화 기록을 처음 다 읽었는지 (그 전에는 사이드바 개수 자리에 스피너)
     @Published private(set) var pastLoaded = false
     /// 최근·전체 세션 화면의 검색어 (두 화면을 오가도 남는다)
@@ -970,6 +972,22 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
 
     func resume(_ past: PastSession) { resume(sessionId: past.sessionId, cwd: past.cwd, profileId: past.profileId) }
 
+    /// 검색으로 찾은 세션이 지금 어디에 열려 있는지
+    enum OpenPlace { case tab(String), terminal(LiveSession) }
+    func openPlace(_ p: PastSession) -> OpenPlace? {
+        if let t = tabs.first(where: { $0.sessionId == p.sessionId }) { return .tab(t.id) }
+        return external.first { $0.sessionId == p.sessionId }.map { .terminal($0) }
+    }
+
+    /// 열려 있으면 그 세션으로 가고(다른 터미널이면 물어보고 가져온다), 아니면 이어서 연다. 같은 세션을 두 번 실행하지 않게
+    func open(_ p: PastSession) {
+        switch openPlace(p) {
+        case .tab(let id): focus(tabId: id)
+        case .terminal(let s): adopt([s])
+        case nil: resume(p)
+        }
+    }
+
     /// 다른 터미널에서 실행 중인 세션을 끝내고 앱에서 이어서 연다
     func adopt(_ sessions: [LiveSession]) {
         let list = sessions.filter { !adopting.contains($0.sessionId) }
@@ -1103,6 +1121,12 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
     /// 열린 탭 목록을 저장한 뒤 세션을 모두 끈다. 다음 실행 때 --resume 으로 다시 연다
     /// 셸에서 알아낸 PATH 등이 담긴 실행 환경 (언어 서버 설치·실행용)
     var toolEnvironment: [String: String] { claude.environment }
+    /// 프로필의 계정으로 Claude 에 한 번 묻기 (지난 대화 자연어 검색)
+    func claudeAsk(profileId: String) -> ClaudeAsk {
+        var env = claude.environment
+        env.merge(profile(profileId).environment) { _, new in new }
+        return ClaudeAsk(path: claude.claudePath, environment: env)
+    }
 
     func prepareQuit(completion: @escaping () -> Void) {
         save()
@@ -1489,7 +1513,7 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
         guard !pastScanning else { pastScanAgain = true; return }
         pastScanning = true
         lastRecentScan = Date()
-        let exclude = Set(tabs.map(\.sessionId)).union(external.map(\.sessionId)).union(adopting)
+        let exclude = adopting
         let ext = external.map { ($0.sessionId, profile($0.profileId).projectsDir) }
         let roots = profiles.map { ($0.id, $0.projectsDir) }
         DispatchQueue.global(qos: .utility).async {
@@ -1505,6 +1529,8 @@ final class AppModel: NSObject, ObservableObject, LocalProcessTerminalViewDelega
                 let mine = Set(self.tabs.map(\.sessionId)).union(self.external.map(\.sessionId))
                 let filtered = list.filter { !mine.contains($0.sessionId) }
                 if filtered != self.past { self.past = filtered }
+                let open = list.filter { mine.contains($0.sessionId) }
+                if open != self.openSessions { self.openSessions = open }
                 if !self.pastLoaded { self.pastLoaded = true }
                 self.scanArtifacts()
                 self.pastScanning = false
