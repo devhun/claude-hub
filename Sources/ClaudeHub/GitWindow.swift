@@ -66,14 +66,14 @@ enum GitRun {
         let box = Box()
         let group = DispatchGroup()
         group.enter()
-        DispatchQueue.global().async {
+        Blocking.thread {
             box.data = err.fileHandleForReading.readDataToEndOfFile()
             group.leave()
         }
         if let inPipe, let input {
             // 큰 패치도 막히지 않게 따로 쓴다
             group.enter()
-            DispatchQueue.global().async {
+            Blocking.thread {
                 try? inPipe.fileHandleForWriting.write(contentsOf: input)
                 try? inPipe.fileHandleForWriting.close()
                 group.leave()
@@ -88,7 +88,7 @@ enum GitRun {
 
     static func background(_ dir: String, _ args: [String], input: Data? = nil, user: [String: String]? = nil,
                            job: Job? = nil) async -> Result {
-        await Task.detached(priority: .userInitiated) { run(dir, args, input: input, user: user, job: job) }.value
+        await Blocking.run(alone: job != nil) { run(dir, args, input: input, user: user, job: job) }
     }
 }
 

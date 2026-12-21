@@ -206,7 +206,7 @@ struct SessionGitPane: View {
         let base = tab.cwd
         let tab = tab
         Task {
-            let paths = await Task.detached(priority: .userInitiated) { RepoScanner.find(base: base) }.value
+            let paths = await Blocking.run { RepoScanner.find(base: base) }
             // 새로 찾은 순서로, 이미 읽은 상태는 그대로 둔 채 목록부터 바꾼다
             let old = Dictionary(uniqueKeysWithValues: tab.gitRepos.map { ($0.path, $0) })
             tab.gitRepos = paths.map { old[$0] ?? FoundRepo(path: $0) }
@@ -217,11 +217,11 @@ struct SessionGitPane: View {
                 // 한 번에 8개씩
                 for _ in 0..<8 {
                     guard let p = next.next() else { break }
-                    group.addTask(priority: .utility) { RepoScanner.status(p) }
+                    group.addTask { await Blocking.run { RepoScanner.status(p) } }
                 }
                 for await r in group {
                     if let i = tab.gitRepos.firstIndex(where: { $0.path == r.path }) { tab.gitRepos[i] = r }
-                    if let p = next.next() { group.addTask(priority: .utility) { RepoScanner.status(p) } }
+                    if let p = next.next() { group.addTask { await Blocking.run { RepoScanner.status(p) } } }
                 }
             }
             scanning = false

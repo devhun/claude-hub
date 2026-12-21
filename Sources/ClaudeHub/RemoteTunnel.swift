@@ -584,7 +584,7 @@ final class TunnelProcess: @unchecked Sendable {
 
     /// 한 번 실행하고 끝나는 명령
     static func run(_ tool: URL, _ args: [String], timeout: Double) async -> Output {
-        await Task.detached {
+        await Blocking.run(alone: true) {
             let p = Process(), out = Pipe(), err = Pipe()
             p.executableURL = tool
             p.arguments = args
@@ -595,12 +595,18 @@ final class TunnelProcess: @unchecked Sendable {
             guard (try? p.run()) != nil else { return Output(errText: "실행하지 못했어요.") }
             let killer = DispatchWorkItem { if p.isRunning { p.terminate() } }
             DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: killer)
-            async let e = Task.detached { err.fileHandleForReading.readDataToEndOfFile() }.value
+            final class Box: @unchecked Sendable { var data = Data() }
+            let box = Box(), group = DispatchGroup()
+            group.enter()
+            Blocking.thread {
+                box.data = err.fileHandleForReading.readDataToEndOfFile()
+                group.leave()
+            }
             let o = out.fileHandleForReading.readDataToEndOfFile()
-            let errData = await e
+            group.wait()
             p.waitUntilExit()
             killer.cancel()
-            return Output(ok: p.terminationStatus == 0, out: o, errText: String(decoding: errData, as: UTF8.self))
-        }.value
+            return Output(ok: p.terminationStatus == 0, out: o, errText: String(decoding: box.data, as: UTF8.self))
+        }
     }
 }

@@ -69,8 +69,8 @@ enum Prettier {
         let done = DispatchSemaphore(value: 0)
         final class Box: @unchecked Sendable { var out = Data(), err = Data() }
         let box = Box()
-        DispatchQueue.global().async { box.out = output.fileHandleForReading.readDataToEndOfFile(); done.signal() }
-        DispatchQueue.global().async { box.err = errors.fileHandleForReading.readDataToEndOfFile(); done.signal() }
+        Blocking.thread { box.out = output.fileHandleForReading.readDataToEndOfFile(); done.signal() }
+        Blocking.thread { box.err = errors.fileHandleForReading.readDataToEndOfFile(); done.signal() }
         input.fileHandleForWriting.write(Data(text.utf8))
         try? input.fileHandleForWriting.close()
         let deadline = DispatchTime.now() + 10

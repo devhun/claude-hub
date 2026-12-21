@@ -63,6 +63,16 @@ enum Control {
             if let q = info["q"] { model.historyQuery = q }
             let s = HistoryAI.shared.current
             report("history-search \(model.historyQuery)" + (s.map { " \($0.phase) 고름=\($0.picks.count) 후보=\($0.candidates.count) \($0.error ?? "")" } ?? ""))
+        case "git-storm":
+            // Git 화면 여러 개가 한꺼번에 새로고침하는 상황 (n=개수, dir=저장소). 5초 뒤 끝난 개수를 알려 준다.
+            // 백그라운드 작업이 서로 기다리다 멈추면 끝난 개수가 모자라고 터미널 글자 입력도 멈춘다
+            let n = Int(info["n"] ?? "") ?? 12, dir = info["dir"] ?? model.selected?.cwd ?? NSHomeDirectory()
+            Task { @MainActor in
+                var done = 0
+                for _ in 0..<n { Task { @MainActor in await GitRepo(dir: dir).refresh(); done += 1 } }
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                report("git-storm \(done)/\(n)")
+            }
         case "select":
             model.selectedId = info["id"].flatMap { $0.isEmpty ? nil : $0 }
             report("select \(model.selectedId ?? "nil")")

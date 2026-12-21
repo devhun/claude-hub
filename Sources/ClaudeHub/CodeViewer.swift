@@ -212,7 +212,7 @@ extension CodeViewer {
     /// 프로젝트의 prettier 로 정리해 편집기에 넣고, 저장할 내용을 돌려준다. 못 하면 원래 내용 그대로
     private func prettier(_ path: String, _ text: String) async -> String {
         let env = AppModel.shared.toolEnvironment
-        switch await Task.detached(priority: .userInitiated, operation: { Prettier.format(path, text, env: env) }).value {
+        switch await Blocking.run({ Prettier.format(path, text, env: env) }) {
         case .skip:
             return text
         case .notInstalled(let folder):

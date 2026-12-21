@@ -713,9 +713,9 @@ final class RemoteClient {
             // 앱의 Git 탭처럼 세션 폴더 아래 저장소를 찾고 브랜치·변경 수를 읽는다
             let base = t.cwd
             Task { @MainActor in
-                let found = await Task.detached(priority: .userInitiated) { () -> [FoundRepo] in
+                let found = await Blocking.run {
                     RepoScanner.find(base: base).map { RepoScanner.status($0) }
-                }.value
+                }
                 self.repos = Set(found.map(\.path))
                 let rows: [[String: Any]] = RepoNode.rows(RepoNode.tree(found, base: base)).map { r in
                     var o: [String: Any] = ["l": r.level, "name": r.node.name]
