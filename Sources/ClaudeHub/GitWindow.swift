@@ -1409,6 +1409,11 @@ struct ChangeNode: Identifiable {
     }
 }
 
+extension Notification.Name {
+    /// 시험 명령(git-select)으로 변경 목록의 줄을 고른다
+    static let gitChangesSelect = Notification.Name("gitChangesSelect")
+}
+
 private struct GitChangesView: View {
     @ObservedObject var repo: GitRepo
     @State private var selection: String?
@@ -1433,8 +1438,7 @@ private struct GitChangesView: View {
                         Text("커밋하지 않은 변경이 없어요").foregroundStyle(.secondary)
                     }
                 }
-                // 영역(스테이지됨 등)이 통째로 사라질 때 고른 줄이 목록에 남는 일이 있어, 영역 구성이 바뀌면 새로 그린다
-                .id(GitChange.Area.allCases.map { a in repo.changes.contains { $0.area == a } ? "1" : "0" }.joined())
+                // 영역이 통째로 생기거나 사라질 때 .id 로 목록을 새로 만들면 AppKit 표가 예외를 내고 이 화면이 굳는다 (그래서 쓰지 않는다)
                 Divider()
                 GitCommitBox(repo: repo)
             }
@@ -1461,7 +1465,9 @@ private struct GitChangesView: View {
             diff = await Task.detached { ParsedDiff(data) }.value
         }
         .onAppear { if selection == nil { selection = firstInTree } }
+        .onReceive(NotificationCenter.default.publisher(for: .gitChangesSelect)) { n in selection = n.object as? String }
         // 블록을 다 옮겨 이 영역에서 파일이 사라지면 반대쪽의 같은 파일을 고른다
+        // 목록이 줄을 지우는 중에 선택을 바꾸면 AppKit 표가 꼬여 이 화면이 더는 갱신되지 않을 수 있어 다음 차례로 미룬다
         .onChange(of: repo.version) { _ in
             guard let id = selection, !repo.changes.contains(where: { $0.id == id }) else { return }
             let path = String(id.split(separator: "|", maxSplits: 1).last ?? "")

@@ -73,6 +73,10 @@ enum Control {
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
                 report("git-storm \(done)/\(n)")
             }
+        case "git-select":
+            // 세션 Git 탭 변경 목록에서 줄 고르기 (sel=영역|경로, 예: staged|src/a.go). 화면이 뒤에 있어 클릭으로 못 고를 때 쓴다
+            NotificationCenter.default.post(name: .gitChangesSelect, object: info["sel"])
+            report("git-select \(info["sel"] ?? "")")
         case "select":
             model.selectedId = info["id"].flatMap { $0.isEmpty ? nil : $0 }
             report("select \(model.selectedId ?? "nil")")
